@@ -30,6 +30,13 @@ $expected = (Get-FileHash -Algorithm SHA256 -Path $BuiltModule).Hash
 New-Item -ItemType Directory -Force -Path (Split-Path $foreign) | Out-Null
 Set-Content -Path $foreign -Value 'not ours'
 
+# An older single-file build at the bundle path (a plain DLL named ChordEngine.vst3)
+# must be replaced by the bundle folder.
+if (-not (Test-Path $bundle)) {
+    Set-Content -Path $bundle -Value 'legacy single-file build'
+    Write-Host 'placed a legacy single-file ChordEngine.vst3'
+}
+
 Write-Host '== install =='
 RunSetup $Setup (Join-Path $LogDir 'install.log')
 if (-not (Test-Path $module)) { Fail "module not installed at $module" }
