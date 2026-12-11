@@ -1,6 +1,10 @@
 #include "PluginProcessor.h"
-#include "PluginEditor.h"
+#include "Licensing/MusicProdAuthService.h"
+#include "MIDI/MidiFileWriter.h"
+#include "Platform/Platform.h"
 
+#include <algorithm>
+#include <cmath>
 #include <thread>
 
 namespace
@@ -42,10 +46,157 @@ chordengine::core::CoreConfiguration decodeConfiguration(std::uint64_t bits) noe
 }
 }
 
-ChordEngineAudioProcessor::ChordEngineAudioProcessor()
-    : juce::AudioProcessor(BusesProperties())
+ChordEngineAudioProcessor::ChordEngineAudioProcessor(bool withAudioOutput)
+    : hasAudioOutput_(withAudioOutput)
 {
+    blockOutput_.reserve(midiEventCapacity);
     configurationBits_.store(encodeConfiguration(core_.configuration()), std::memory_order_relaxed);
+
+    auto storageDir = defaultLicensingStorageDir();
+   #if CHORDENGINE_ISOLATED_LICENSING
+    // Test builds: every processor gets its own empty folder, so no test reads
+    // the developer's account or shares a trial budget with another test.
+    storageDir = storageDir / ("processor-" + chordengine::platform::randomHex(8));
+    isolatedLicensingDir_ = storageDir;
+   #endif
+    licensing_ = std::make_unique<chordengine::licensing::LicensingRuntime>(
+        std::make_unique<chordengine::licensing::MusicProdAuthService>(),
+        nullptr,
+        storageDir / "auth.json");
+    licensing_->setGateSink([this](bool open) { setLicensingGateOpen(open); });
+    licensing_->setPlaybackActivitySource([this] { return consumePlaybackActivity(); });
+   #if !CHORDENGINE_ISOLATED_LICENSING
+    licensing_->start();
+   #endif
+}
+
+ChordEngineAudioProcessor::~ChordEngineAudioProcessor()
+{
+    licensing_.reset();
+    if (!isolatedLicensingDir_.empty())
+    {
+        std::error_code error;
+        std::filesystem::remove_all(isolatedLicensingDir_, error);
+    }
+}
+
+std::filesystem::path ChordEngineAudioProcessor::defaultLicensingStorageDir()
+{
+   #if CHORDENGINE_ISOLATED_LICENSING
+    return chordengine::platform::temporaryDirectory() / "ChordEngineTestLicensing";
+   #else
+    // The account token and the trial budget live next to the other
+    // Music-Prod plugin state, in the same AppData location VYRE uses.
+    return chordengine::platform::userApplicationDataDirectory() / "Music-Prod" / "ChordEngine";
+   #endif
+}
+
+chordengine::state::PluginState ChordEngineAudioProcessor::stateSnapshot() const
+{
+    chordengine::state::PluginState state;
+    state.configuration = configurationSnapshot();
+    state.packPreset = packPreset();
+    state.internalAudioEnabled = internalAudioEnabled();
+    state.internalSound = internalSound();
+    state.recordQuantize = recordQuantize();
+    state.followHostRecord = followHostRecord();
+    return state;
+}
+
+void ChordEngineAudioProcessor::applyState(const chordengine::state::PluginState& state)
+{
+    // One validated, atomic publish of the whole configuration. processBlock
+    // applies it to the Core at its next block boundary; the editor reads it
+    // back from here, so the GUI never becomes the source of truth.
+    setConfiguration(state.configuration);
+    if (state.packPreset.has_value())
+        setPackPreset(*state.packPreset);
+    else
+        clearPackPreset();
+    if (state.internalAudioEnabled.has_value())
+        setInternalAudioEnabled(*state.internalAudioEnabled);
+    if (state.internalSound.has_value())
+        setInternalSound(*state.internalSound);
+    if (state.recordQuantize.has_value())
+        setRecordQuantize(*state.recordQuantize);
+    if (state.followHostRecord.has_value())
+        setFollowHostRecord(*state.followHostRecord);
+}
+
+bool ChordEngineAudioProcessor::setPackPreset(const PackPreset& preset)
+{
+    if (!preset.preset.valid())
+        return false;
+    while (packPresetLock_.test_and_set(std::memory_order_acquire))
+        std::this_thread::yield();
+    packPresetSelection_ = preset;
+    packPresetLock_.clear(std::memory_order_release);
+    while (customPresetAccess_.test_and_set(std::memory_order_acquire))
+        std::this_thread::yield();
+    pendingCustomPreset_ = preset.preset;
+    pendingCustomPresetActive_ = true;
+    customPresetAccess_.clear(std::memory_order_release);
+    customPresetGeneration_.fetch_add(1, std::memory_order_acq_rel);
+    return true;
+}
+
+void ChordEngineAudioProcessor::clearPackPreset()
+{
+    while (packPresetLock_.test_and_set(std::memory_order_acquire))
+        std::this_thread::yield();
+    const bool had = packPresetSelection_.has_value();
+    packPresetSelection_.reset();
+    packPresetLock_.clear(std::memory_order_release);
+    if (!had)
+        return;
+    while (customPresetAccess_.test_and_set(std::memory_order_acquire))
+        std::this_thread::yield();
+    pendingCustomPresetActive_ = false;
+    customPresetAccess_.clear(std::memory_order_release);
+    customPresetGeneration_.fetch_add(1, std::memory_order_acq_rel);
+}
+
+std::optional<ChordEngineAudioProcessor::PackPreset> ChordEngineAudioProcessor::packPreset() const
+{
+    while (packPresetLock_.test_and_set(std::memory_order_acquire))
+        std::this_thread::yield();
+    auto selection = packPresetSelection_;
+    packPresetLock_.clear(std::memory_order_release);
+    return selection;
+}
+
+void ChordEngineAudioProcessor::applyCustomPresetFromAudioThread() noexcept
+{
+    const auto generation = customPresetGeneration_.load(std::memory_order_acquire);
+    if (generation == appliedCustomPresetGeneration_
+        || customPresetAccess_.test_and_set(std::memory_order_acquire))
+        return; // nothing new, or the editor is mid-write: next block
+    const auto preset = pendingCustomPreset_;
+    const bool active = pendingCustomPresetActive_;
+    customPresetAccess_.clear(std::memory_order_release);
+    core_.setCustomPreset(active ? &preset : nullptr);
+    appliedCustomPresetGeneration_ = generation;
+}
+
+void ChordEngineAudioProcessor::setInternalAudioEnabled(bool enabled) noexcept
+{
+    internalAudioEnabled_.store(enabled, std::memory_order_release);
+}
+
+void ChordEngineAudioProcessor::setInternalSound(InternalSound sound) noexcept
+{
+    internalSound_.store(static_cast<std::uint8_t>(sound), std::memory_order_release);
+}
+
+void ChordEngineAudioProcessor::setRecordQuantize(RecordQuantize grid) noexcept
+{
+    if (static_cast<int>(grid) >= 0 && static_cast<int>(grid) < chordengine::midi::takeQuantizeCount)
+        recordQuantize_.store(static_cast<std::uint8_t>(grid), std::memory_order_release);
+}
+
+void ChordEngineAudioProcessor::setFollowHostRecord(bool enabled) noexcept
+{
+    followHostRecord_.store(enabled, std::memory_order_release);
 }
 
 chordengine::core::CoreConfiguration ChordEngineAudioProcessor::configurationSnapshot() const noexcept
@@ -181,6 +332,38 @@ bool ChordEngineAudioProcessor::stopRecorder() noexcept
     return stored;
 }
 
+void ChordEngineAudioProcessor::followHostRecording() noexcept
+{
+    // With FOLLOW DAW RECORD on, the recorder follows the host's own record
+    // button: when the DAW starts recording, an idle recorder arms itself (the
+    // take begins at the first generated note, as with RECORD ARM), and when
+    // the DAW stops the take is stored. A take the user armed by hand is left
+    // to them. Recording counts only while the transport runs, because some
+    // hosts (FL Studio) report their record switch while stopped.
+    const bool hostRecording = transport_.isRecording && transport_.isPlaying;
+    if (!followHostRecord_.load(std::memory_order_acquire))
+    {
+        // Switching the mode off hands a host-armed take to the user; switching
+        // it on during a host recording waits for the next record start.
+        hostWasRecording_ = hostRecording;
+        hostArmedTake_ = false;
+        return;
+    }
+    if (hostRecording == hostWasRecording_)
+        return;
+    hostWasRecording_ = hostRecording;
+    if (hostRecording)
+    {
+        hostArmedTake_ = armRecorder();
+        return;
+    }
+    if (!hostArmedTake_)
+        return;
+    hostArmedTake_ = false;
+    if (!stopRecorder())
+        cancelRecorder();
+}
+
 void ChordEngineAudioProcessor::resetRecorderForPlaybackBoundary() noexcept
 {
     auto state = recorderState_.load(std::memory_order_acquire);
@@ -232,7 +415,7 @@ bool ChordEngineAudioProcessor::finalizeRecorderTake() noexcept
             break;
         }
         RecorderMidiEvent releaseEvent;
-        releaseEvent.tick = juce::jmax(note.startTick + 12, stopTick);
+        releaseEvent.tick = std::max(note.startTick + 12, stopTick);
         releaseEvent.channel = static_cast<std::uint8_t>(note.channel);
         releaseEvent.note = static_cast<std::uint8_t>(note.note);
         recorderEventBuffer_[recorderEventCount_++] = releaseEvent;
@@ -254,6 +437,9 @@ bool ChordEngineAudioProcessor::finalizeRecorderTake() noexcept
         recorderTakes_[0].events[index] = recorderEventBuffer_[index];
     recorderTakes_[0].eventCount = recorderEventCount_;
     recorderTakes_[0].tempoBpm = recorderTempoBpm_;
+    recorderTakes_[0].anchor = recorderAnchor_;
+    recorderTakes_[0].timeSignatureNumerator = recorderTimeSignatureNumerator_;
+    recorderTakes_[0].timeSignatureDenominator = recorderTimeSignatureDenominator_;
     recorderTakes_[0].noteCount = static_cast<int>(recorderEventCount_ / 2);
     const auto takeCount = std::min<std::size_t>(3, previousTakeCount + 1);
     recorderTakeCountInternal_.store(takeCount, std::memory_order_relaxed);
@@ -263,38 +449,91 @@ bool ChordEngineAudioProcessor::finalizeRecorderTake() noexcept
     return true;
 }
 
-bool ChordEngineAudioProcessor::exportRecorderTake(std::uint8_t newestFirstIndex,
-                                                   juce::File& destination) const
+std::optional<std::string> ChordEngineAudioProcessor::exportRecorderTakeBytes(std::uint8_t newestFirstIndex) const
 {
+    // Copy the take out under the take lock (the audio thread takes it when
+    // the host stops recording), then quantize and write without holding it.
+    // The stored take keeps the played timing; quantizing is export-only.
+    std::vector<chordengine::midi::TakeEvent> events;
+    events.reserve(recorderEventCapacity);
+    double tempoBpm = 120.0;
+    chordengine::midi::TakeGridAnchor anchor;
+    int timeSignatureNumerator = 4;
+    int timeSignatureDenominator = 4;
     while (recorderTakeAccess_.test_and_set(std::memory_order_acquire))
         std::this_thread::yield();
-    if (newestFirstIndex >= recorderTakeCountInternal_.load(std::memory_order_relaxed)
-        || destination == juce::File{})
+    if (newestFirstIndex >= recorderTakeCountInternal_.load(std::memory_order_relaxed))
     {
         recorderTakeAccess_.clear(std::memory_order_release);
-        return false;
+        return std::nullopt;
     }
     const auto& take = recorderTakes_[newestFirstIndex];
-    juce::MidiMessageSequence sequence;
-    sequence.addEvent(juce::MidiMessage::tempoMetaEvent(static_cast<int>(60000000.0 / take.tempoBpm)), 0.0);
-    sequence.addEvent(juce::MidiMessage::timeSignatureMetaEvent(4, 4), 0.0);
     for (std::size_t index = 0; index < take.eventCount; ++index)
     {
         const auto& event = take.events[index];
-        const auto message = event.noteOn
-            ? juce::MidiMessage::noteOn(event.channel, event.note, static_cast<juce::uint8>(event.velocity))
-            : juce::MidiMessage::noteOff(event.channel, event.note);
-        sequence.addEvent(juce::MidiMessage(message, static_cast<double>(event.tick)));
+        events.push_back({ event.tick, event.channel, event.note, event.velocity, event.noteOn });
     }
-    sequence.updateMatchedPairs();
-    juce::MidiFile midiFile;
-    midiFile.setTicksPerQuarterNote(960);
-    midiFile.addTrack(sequence);
-    juce::FileOutputStream output(destination);
-    const bool success = output.openedOk() && midiFile.writeTo(output);
-    output.flush();
+    tempoBpm = take.tempoBpm;
+    anchor = take.anchor;
+    timeSignatureNumerator = take.timeSignatureNumerator;
+    timeSignatureDenominator = take.timeSignatureDenominator;
     recorderTakeAccess_.clear(std::memory_order_release);
-    return success && !output.getStatus().failed();
+
+    events = chordengine::midi::quantizeTake(events, recordQuantize(), anchor);
+    return chordengine::midi::writeTakeMidiFile(events, tempoBpm, timeSignatureNumerator,
+                                                timeSignatureDenominator);
+}
+
+bool ChordEngineAudioProcessor::exportRecorderTake(std::uint8_t newestFirstIndex,
+                                                   const std::filesystem::path& destination) const
+{
+    if (destination.empty())
+        return false;
+    const auto bytes = exportRecorderTakeBytes(newestFirstIndex);
+    return bytes.has_value() && chordengine::platform::writeFileAtomically(destination, *bytes);
+}
+
+void ChordEngineAudioProcessor::captureRecorderGridAnchor(const HostTransport& position,
+                                                          int sampleOffset) noexcept
+{
+    // Audio thread, at the take's first note. Records where that note falls
+    // in its bar on the host grid, so an exported take can be quantized to
+    // the host's grid (TakeQuantize.h). Without a running transport the host
+    // reports no meaningful position and the take stays anchored to its
+    // first note.
+    recorderAnchor_ = {};
+    recorderTimeSignatureNumerator_ = 4;
+    recorderTimeSignatureDenominator_ = 4;
+    if (position.timeSignatureNumerator.has_value() && position.timeSignatureDenominator.has_value()
+        && *position.timeSignatureNumerator > 0 && *position.timeSignatureDenominator > 0)
+    {
+        recorderTimeSignatureNumerator_ = *position.timeSignatureNumerator;
+        recorderTimeSignatureDenominator_ = *position.timeSignatureDenominator;
+    }
+    const auto quarterNotesPerBar = 4.0 * recorderTimeSignatureNumerator_ / recorderTimeSignatureDenominator_;
+    recorderAnchor_.barTicks = std::max<std::int64_t>(
+        1, static_cast<std::int64_t>(std::floor(quarterNotesPerBar
+                                                * static_cast<double>(chordengine::midi::takeTicksPerQuarterNote) + 0.5)));
+
+    const auto& ppq = position.ppqPosition;
+    const auto bpm = position.bpm.value_or(0.0);
+    if (!position.isPlaying || !ppq.has_value() || bpm <= 0.0)
+        return;
+    // The block's position plus the note's offset into the block.
+    const auto notePpq = *ppq + static_cast<double>(sampleOffset) * bpm
+                                    / (60.0 * std::max(1.0, recorderSampleRate_));
+    double offsetInBar = 0.0;
+    if (const auto& barStart = position.ppqPositionOfLastBarStart; barStart.has_value() && *barStart <= notePpq)
+        offsetInBar = notePpq - *barStart;
+    else
+        offsetInBar = notePpq - std::floor(notePpq / quarterNotesPerBar) * quarterNotesPerBar;
+    // A bar-start report that lags across a bar line folds back into the bar.
+    offsetInBar = std::fmod(std::max(0.0, offsetInBar), quarterNotesPerBar);
+    recorderAnchor_.known = true;
+    recorderAnchor_.offsetTicks = static_cast<std::int64_t>(
+        std::llround(offsetInBar * static_cast<double>(chordengine::midi::takeTicksPerQuarterNote)));
+    recorderAnchor_.offsetTicks = std::clamp<std::int64_t>(recorderAnchor_.offsetTicks, 0,
+                                                           recorderAnchor_.barTicks - 1);
 }
 
 int ChordEngineAudioProcessor::recorderTakeNoteCount(std::uint8_t newestFirstIndex) const noexcept
@@ -327,9 +566,9 @@ void ChordEngineAudioProcessor::recordGeneratedEvent(const chordengine::midi::No
         }
         recorderStartSample_ = static_cast<std::int64_t>(processedSampleCount_.load(std::memory_order_relaxed))
             + event.sampleOffset;
-        if (const auto* playHead = getPlayHead())
-            if (const auto position = playHead->getPosition())
-                recorderTempoBpm_ = position->getBpm().orFallback(120.0);
+        recorderAnchor_ = {};
+        recorderTempoBpm_ = transport_.bpm.value_or(120.0);
+        captureRecorderGridAnchor(transport_, event.sampleOffset);
         if (recorderTempoBpm_ <= 0.0)
             recorderTempoBpm_ = 120.0;
         recorderEventCount_ = 0;
@@ -358,10 +597,10 @@ void ChordEngineAudioProcessor::recordGeneratedEvent(const chordengine::midi::No
 
     const auto absoluteSample = static_cast<std::int64_t>(processedSampleCount_.load(std::memory_order_relaxed))
         + event.sampleOffset;
-    const auto sampleDelta = juce::jmax<std::int64_t>(0, absoluteSample - recorderStartSample_);
+    const auto sampleDelta = std::max<std::int64_t>(0, absoluteSample - recorderStartSample_);
     const auto computedTicks = static_cast<std::int64_t>(static_cast<double>(sampleDelta)
-        * recorderTempoBpm_ * 960.0 / (60.0 * juce::jmax(1.0, recorderSampleRate_)));
-    const auto ticks = juce::jmax(recorderLastTick_, computedTicks);
+        * recorderTempoBpm_ * 960.0 / (60.0 * std::max(1.0, recorderSampleRate_)));
+    const auto ticks = std::max(recorderLastTick_, computedTicks);
     recorderLastTick_ = ticks;
     const bool noteOn = event.kind == chordengine::midi::NoteEvent::Kind::noteOn;
     RecorderMidiEvent capturedEvent;
@@ -378,7 +617,26 @@ void ChordEngineAudioProcessor::recordGeneratedEvent(const chordengine::midi::No
         for (auto& open : recorderOpenNotes_)
             if (open.active && open.channel == event.channel && open.note == event.note)
             {
-                recorderEventBuffer_[open.startEventIndex].noteOn = false;
+                // A retrigger ends the sounding note here: insert its note-off
+                // ahead of the new note-on (which keeps its velocity). Earlier
+                // builds rewrote the old note-on instead, erasing that note.
+                if (recorderEventCount_ < recorderEventBuffer_.size())
+                {
+                    recorderEventBuffer_[recorderEventCount_] = recorderEventBuffer_[recorderEventCount_ - 1];
+                    RecorderMidiEvent retriggerOff;
+                    retriggerOff.tick = ticks;
+                    retriggerOff.channel = event.channel;
+                    retriggerOff.note = event.note;
+                    recorderEventBuffer_[recorderEventCount_ - 1] = retriggerOff;
+                    ++recorderEventCount_;
+                    recorderRecordedEventCount_.store(static_cast<int>(recorderEventCount_),
+                                                      std::memory_order_release);
+                }
+                else
+                {
+                    recorderOverflow_ = true;
+                    recorderOverflowed_.store(true, std::memory_order_release);
+                }
                 open.active = false;
                 if (recorderOpenNoteCount_ > 0)
                     --recorderOpenNoteCount_;
@@ -409,6 +667,13 @@ chordengine::core::NoteSet ChordEngineAudioProcessor::previewChordForTrigger(int
     const auto configuration = configurationSnapshot();
     if (!preview.setConfiguration(configuration))
         return {};
+    while (customPresetAccess_.test_and_set(std::memory_order_acquire))
+        std::this_thread::yield();
+    const auto custom = pendingCustomPreset_;
+    const bool customActive = pendingCustomPresetActive_;
+    customPresetAccess_.clear(std::memory_order_release);
+    if (customActive)
+        preview.setCustomPreset(&custom);
     return preview.generateChordForTrigger(midiNote).value_or(chordengine::core::NoteSet{});
 }
 
@@ -417,6 +682,7 @@ void ChordEngineAudioProcessor::syncStateFromAudioThread() noexcept
     const auto bits = configurationBits_.load(std::memory_order_acquire);
     if (bits != appliedConfigurationBits_ && core_.setConfiguration(decodeConfiguration(bits)))
         appliedConfigurationBits_ = bits;
+    applyCustomPresetFromAudioThread();
 }
 
 void ChordEngineAudioProcessor::updateNoteState(const chordengine::midi::NoteEvent& event) noexcept
@@ -521,14 +787,22 @@ void ChordEngineAudioProcessor::clearOutputNoteStates() noexcept
     activeOutputNoteCount_.store(0, std::memory_order_relaxed);
 }
 
-void ChordEngineAudioProcessor::prepareToPlay(double sampleRate, int)
+void ChordEngineAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
 {
+    internalSynth_.prepare(sampleRate > 0.0 ? sampleRate : 44100.0, std::max(1, samplesPerBlock));
+    blockOutput_.reserve(midiEventCapacity);
+    internalAudioWasEnabled_ = false;
     resetRecorderForPlaybackBoundary();
+    // A new playback session: re-verify the account in the background, so a
+    // membership that ended falls back to the trial without the editor.
+    licensing_->requestRecheck();
+    hostWasRecording_ = false;
+    hostArmedTake_ = false;
     recorderSampleRate_ = sampleRate > 0.0 ? sampleRate : 44100.0;
     processedSampleCount_.store(0, std::memory_order_relaxed);
     tracker_.reset();
     core_.reset();
-    uiMidiFifo_.reset();
+    uiMidiRead_.store(uiMidiWrite_.load(std::memory_order_acquire), std::memory_order_release);
     clearOutputNoteStates();
     for (std::size_t channel = 0; channel < 16; ++channel)
     {
@@ -572,20 +846,25 @@ void ChordEngineAudioProcessor::releaseResources()
 // mode, transpose, recorder capture) is made by the SAME Core pass that an
 // external keyboard drives. These three functions are the only GUI-thread
 // entry points on the audio path and they are lock-free.
+void ChordEngineAudioProcessor::pushUiEvent(const UiMidiEvent& event) noexcept
+{
+    const auto write = uiMidiWrite_.load(std::memory_order_relaxed);
+    const auto next = (write + 1) % uiMidiQueueCapacity;
+    if (next == uiMidiRead_.load(std::memory_order_acquire))
+        return; // full: the key event is dropped, as the 0.5 FIFO did
+    uiMidiEvents_[static_cast<std::size_t>(write)] = event;
+    uiMidiWrite_.store(next, std::memory_order_release);
+}
+
 void ChordEngineAudioProcessor::pushUiNoteOn(int channel, int note, int velocity) noexcept
 {
     if (note < 0 || note > 127)
         return;
 
-    const auto scope = uiMidiFifo_.write(1);
-    const UiMidiEvent event { static_cast<std::uint8_t>(juce::jlimit(1, 16, channel)),
-                              static_cast<std::uint8_t>(note),
-                              static_cast<std::uint8_t>(juce::jlimit(1, 127, velocity)),
-                              true };
-    if (scope.blockSize1 > 0)
-        uiMidiEvents_[static_cast<std::size_t>(scope.startIndex1)] = event;
-    else if (scope.blockSize2 > 0)
-        uiMidiEvents_[static_cast<std::size_t>(scope.startIndex2)] = event;
+    pushUiEvent({ static_cast<std::uint8_t>(std::clamp(channel, 1, 16)),
+                  static_cast<std::uint8_t>(note),
+                  static_cast<std::uint8_t>(std::clamp(velocity, 1, 127)),
+                  true });
 }
 
 void ChordEngineAudioProcessor::pushUiNoteOff(int channel, int note) noexcept
@@ -593,113 +872,85 @@ void ChordEngineAudioProcessor::pushUiNoteOff(int channel, int note) noexcept
     if (note < 0 || note > 127)
         return;
 
-    const auto scope = uiMidiFifo_.write(1);
-    const UiMidiEvent event { static_cast<std::uint8_t>(juce::jlimit(1, 16, channel)),
-                              static_cast<std::uint8_t>(note), 0, false };
-    if (scope.blockSize1 > 0)
-        uiMidiEvents_[static_cast<std::size_t>(scope.startIndex1)] = event;
-    else if (scope.blockSize2 > 0)
-        uiMidiEvents_[static_cast<std::size_t>(scope.startIndex2)] = event;
+    pushUiEvent({ static_cast<std::uint8_t>(std::clamp(channel, 1, 16)),
+                  static_cast<std::uint8_t>(note), 0, false });
 }
 
-void ChordEngineAudioProcessor::drainUiMidi(juce::MidiBuffer& destination) noexcept
+void ChordEngineAudioProcessor::drainUiMidi(chordengine::midi::MidiEventList& destination) noexcept
 {
-    for (;;)
+    auto read = uiMidiRead_.load(std::memory_order_relaxed);
+    const auto write = uiMidiWrite_.load(std::memory_order_acquire);
+    while (read != write)
     {
-        int index = -1;
-        {
-            const auto scope = uiMidiFifo_.read(1);
-            if (scope.blockSize1 > 0)
-                index = scope.startIndex1;
-            else if (scope.blockSize2 > 0)
-                index = scope.startIndex2;
-        }
-
-        if (index < 0)
-            break;
-
-        const auto& event = uiMidiEvents_[static_cast<std::size_t>(index)];
-        destination.addEvent(event.noteOn
-                                 ? juce::MidiMessage::noteOn(event.channel, event.note, event.velocity)
-                                 : juce::MidiMessage::noteOff(event.channel, event.note),
-                             0);
+        const auto& event = uiMidiEvents_[static_cast<std::size_t>(read)];
+        destination.add(event.noteOn
+                            ? chordengine::midi::MidiEvent::noteOn(0, event.channel, event.note, event.velocity)
+                            : chordengine::midi::MidiEvent::noteOff(0, event.channel, event.note));
+        read = (read + 1) % uiMidiQueueCapacity;
     }
+    uiMidiRead_.store(read, std::memory_order_release);
 }
 
-bool ChordEngineAudioProcessor::isBusesLayoutSupported(const BusesLayout& layouts) const
+void ChordEngineAudioProcessor::processBlock(const chordengine::audio::AudioBlock& audio,
+                                             chordengine::midi::MidiEventList& midi,
+                                             const HostTransport& transport)
 {
-    // ChordEngine is a pure MIDI processor: it accepts MIDI, emits MIDI and
-    // owns NO audio bus in either format. That is what makes the AU an `aumi`
-    // MIDI FX and the VST3 a MIDI effect, and it is also why the reference's
-    // INTERNAL AUDIO switch (a Sine Wave Generator driven through setBypassed)
-    // cannot exist here: a MIDI effect has no audio output to route a synth
-    // into. The control stays visible for reference parity but is published as
-    // an explicitly unavailable status, never as a fake ON/OFF toggle.
-    return layouts.inputBuses.isEmpty() && layouts.outputBuses.isEmpty();
-}
-
-void ChordEngineAudioProcessor::processBlock(juce::AudioBuffer<float>& audio,
-                                             juce::MidiBuffer& midi)
-{
-    juce::ScopedNoDenormals noDenormals;
-    juce::ignoreUnused(noDenormals);
+    using chordengine::midi::MidiEvent;
+    const chordengine::audio::ScopedNoDenormals noDenormals;
+    transport_ = transport;
     syncStateFromAudioThread();
+    followHostRecording();
     // Merge any on-screen keyboard events into this block BEFORE the Core pass
     // so a piano key is indistinguishable from an external MIDI note.
     drainUiMidi(midi);
-    juce::MidiBuffer output;
+    auto& output = blockOutput_;
+    output.clear();
     auto& result = coreResult_;
-    for (const auto metadata : midi)
+    for (const auto& message : midi)
     {
-        const auto message = metadata.getMessage();
         chordengine::midi::NoteEvent event;
-        event.channel = static_cast<std::uint8_t>(message.getChannel());
-        event.sampleOffset = metadata.samplePosition;
+        event.channel = static_cast<std::uint8_t>(message.channel());
+        event.sampleOffset = message.sampleOffset;
+        const auto type = message.status() & 0xF0;
         bool recognized = true;
         if (message.isNoteOn())
         {
             event.kind = chordengine::midi::NoteEvent::Kind::noteOn;
-            event.note = static_cast<std::uint8_t>(message.getNoteNumber());
-            event.velocity = message.getVelocity();
+            event.note = static_cast<std::uint8_t>(message.noteNumber());
+            event.velocity = static_cast<std::uint8_t>(message.velocity());
         }
         else if (message.isNoteOff())
         {
             event.kind = chordengine::midi::NoteEvent::Kind::noteOff;
-            event.note = static_cast<std::uint8_t>(message.getNoteNumber());
+            event.note = static_cast<std::uint8_t>(message.noteNumber());
         }
         else if (message.isController())
         {
             event.kind = chordengine::midi::NoteEvent::Kind::controller;
-            event.controller = static_cast<std::uint8_t>(message.getControllerNumber());
-            event.value = static_cast<std::uint8_t>(message.getControllerValue());
+            event.controller = static_cast<std::uint8_t>(message.controllerNumber());
+            event.value = static_cast<std::uint8_t>(message.controllerValue());
         }
-        else if (message.isPitchWheel())
+        else if (type == 0xE0 && message.size == 3)
         {
             event.kind = chordengine::midi::NoteEvent::Kind::pitchBend;
-            event.data = static_cast<std::uint16_t>(message.getPitchWheelValue());
+            event.data = static_cast<std::uint16_t>(message.bytes[1] | (message.bytes[2] << 7));
         }
-        else if (message.isAftertouch())
+        else if (type == 0xA0 && message.size == 3)
         {
             event.kind = chordengine::midi::NoteEvent::Kind::aftertouch;
-            event.note = static_cast<std::uint8_t>(message.getNoteNumber());
-            event.value = static_cast<std::uint8_t>(message.getAfterTouchValue());
+            event.note = static_cast<std::uint8_t>(message.noteNumber());
+            event.value = static_cast<std::uint8_t>(message.bytes[2]);
         }
-        else if (message.isProgramChange())
+        else if (type == 0xC0 && message.size >= 2)
         {
             event.kind = chordengine::midi::NoteEvent::Kind::programChange;
-            event.data = static_cast<std::uint16_t>(message.getProgramChangeNumber());
-        }
-        else if (message.isAllNotesOff() || message.isAllSoundOff())
-        {
-            event.kind = chordengine::midi::NoteEvent::Kind::controller;
-            event.controller = message.isAllNotesOff() ? 123 : 120;
-            event.value = static_cast<std::uint8_t>(message.getControllerValue());
+            event.data = static_cast<std::uint16_t>(message.bytes[1]);
         }
         else
             recognized = false;
         if (!recognized)
         {
-            output.addEvent(message, metadata.samplePosition);
+            output.add(message);
             continue;
         }
         // Expired unlicensed trial: the reference swallows the raw trigger
@@ -712,7 +963,7 @@ void ChordEngineAudioProcessor::processBlock(juce::AudioBuffer<float>& audio,
         updateNoteState(event);
         tracker_.observe(event);
         if (!result.suppressInput)
-            output.addEvent(message, metadata.samplePosition);
+            output.add(message);
         for (std::size_t index = 0; index < result.eventCount; ++index)
         {
             const auto& generated = result.events[index];
@@ -723,48 +974,56 @@ void ChordEngineAudioProcessor::processBlock(juce::AudioBuffer<float>& audio,
             if (generated.kind == chordengine::midi::NoteEvent::Kind::noteOn)
             {
                 playbackActivityPending_.store(true, std::memory_order_relaxed);
-                output.addEvent(juce::MidiMessage::noteOn(generated.channel, generated.note,
-                    static_cast<juce::uint8>(generated.velocity)), generated.sampleOffset);
+                output.add(MidiEvent::noteOn(generated.sampleOffset, generated.channel, generated.note,
+                                             generated.velocity));
             }
             else if (generated.kind == chordengine::midi::NoteEvent::Kind::noteOff)
-                output.addEvent(juce::MidiMessage::noteOff(generated.channel, generated.note), generated.sampleOffset);
+                output.add(MidiEvent::noteOff(generated.sampleOffset, generated.channel, generated.note));
         }
     }
-    midi.swapWith(output);
-    processedSampleCount_.fetch_add(static_cast<std::uint64_t>(audio.getNumSamples()), std::memory_order_relaxed);
+    midi.swap(output);
+    processedSampleCount_.fetch_add(static_cast<std::uint64_t>(audio.numSamples), std::memory_order_relaxed);
     audio.clear();
+    renderInternalAudio(audio, midi);
 }
 
-juce::AudioProcessorEditor* ChordEngineAudioProcessor::createEditor()
+void ChordEngineAudioProcessor::renderInternalAudio(const chordengine::audio::AudioBlock& audio,
+                                                    const chordengine::midi::MidiEventList& generated) noexcept
 {
-    return new ChordEngineAudioProcessorEditor(*this);
+    if (!hasAudioOutput_ || audio.numChannels == 0)
+        return;
+    const bool enabled = internalAudioEnabled_.load(std::memory_order_acquire);
+    if (enabled != internalAudioWasEnabled_)
+    {
+        // Switching off lets sounding notes release instead of cutting them.
+        if (!enabled)
+            internalSynth_.allNotesOff();
+        internalAudioWasEnabled_ = enabled;
+    }
+    internalSynth_.setSound(static_cast<chordengine::audio::InternalSynth::Sound>(
+        internalSound_.load(std::memory_order_acquire)));
+    if (enabled)
+        internalSynth_.process(audio, generated);
+    else if (!internalSynth_.isSilent())
+        internalSynth_.render(audio, 0, audio.numSamples);
 }
 
-void ChordEngineAudioProcessor::getStateInformation(juce::MemoryBlock& destination)
+std::string ChordEngineAudioProcessor::getStateInformation() const
 {
     // Only the persistent musical configuration is written; see PluginState.h.
-    const auto utf8 = chordengine::state::serialize(stateSnapshot()).toStdString();
-    destination.replaceAll(utf8.data(), utf8.size());
+    return chordengine::state::serialize(stateSnapshot());
 }
 
-void ChordEngineAudioProcessor::setStateInformation(const void* data, int sizeInBytes)
+void ChordEngineAudioProcessor::setStateInformation(const void* data, std::size_t sizeInBytes)
 {
-    if (data == nullptr || sizeInBytes <= 0)
+    if (data == nullptr || sizeInBytes == 0)
         return;
 
     // A malformed or incompatible payload yields no state at all, so the
     // current valid configuration stays in force.
-    const auto restored = chordengine::state::deserialize(data, static_cast<std::size_t>(sizeInBytes));
+    const auto restored = chordengine::state::deserialize(data, sizeInBytes);
     if (!restored.has_value())
         return;
 
-    // One validated, atomic publish of the whole configuration. processBlock
-    // applies it to the Core at its next block boundary; the editor reads it
-    // back from here, so the GUI never becomes the source of truth.
-    setConfiguration(restored->configuration);
-}
-
-juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()
-{
-    return new ChordEngineAudioProcessor();
+    applyState(*restored);
 }

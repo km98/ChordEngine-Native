@@ -1,48 +1,131 @@
 #pragma once
 
-#include <juce_audio_utils/juce_audio_utils.h>
-
 #include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
 
+#include "Audio/AudioBlock.h"
+#include "Audio/InternalSynth.h"
 #include "Core/ChordEngineCore.h"
+#include "Licensing/LicensingRuntime.h"
+#include "MIDI/MidiEvents.h"
 #include "MIDI/MidiNoteTracker.h"
 #include "State/PluginState.h"
 
-class ChordEngineAudioProcessor final : public juce::AudioProcessor
+#include <filesystem>
+#include <memory>
+#include <optional>
+#include <string>
+
+// Builds with an audio output (the VST3 and the ChordEngine Instrument AU) can
+// play the generated chords through the internal synth. The MIDI FX AU has no
+// audio bus at all: Logic Pro takes no audio from a MIDI FX slot.
+#ifndef CHORDENGINE_AUDIO_OUTPUT
+ #define CHORDENGINE_AUDIO_OUTPUT 0
+#endif
+// The instrument variant starts with internal audio on; the others off.
+#ifndef CHORDENGINE_INTERNAL_AUDIO_DEFAULT_ON
+ #define CHORDENGINE_INTERNAL_AUDIO_DEFAULT_ON 0
+#endif
+
+// What the host reports about its transport for the current block. Every
+// field is optional because hosts differ in what they provide; the adapters
+// (AU, VST3) fill it before each processBlock().
+struct HostTransport
+{
+    bool isPlaying = false;
+    bool isRecording = false;
+    std::optional<double> bpm;
+    std::optional<double> ppqPosition;          // at the block's first sample
+    std::optional<double> ppqPositionOfLastBarStart;
+    std::optional<int> timeSignatureNumerator;
+    std::optional<int> timeSignatureDenominator;
+};
+
+// =====================================================================
+// The ChordEngine processor: the MIDI engine, the recorder, the internal
+// synth, the host state and the licensing runtime, in plain C++. The format
+// adapters (Source/AU, Source/VST3) host it; the AppKit editor displays it.
+// =====================================================================
+class ChordEngineAudioProcessor final
 {
 public:
-    ChordEngineAudioProcessor();
+    explicit ChordEngineAudioProcessor(bool withAudioOutput = CHORDENGINE_AUDIO_OUTPUT != 0);
+    ~ChordEngineAudioProcessor();
+    ChordEngineAudioProcessor(const ChordEngineAudioProcessor&) = delete;
+    ChordEngineAudioProcessor& operator=(const ChordEngineAudioProcessor&) = delete;
 
-    void prepareToPlay(double sampleRate, int samplesPerBlock) override;
-    void releaseResources() override;
-    bool isBusesLayoutSupported(const BusesLayout& layouts) const override;
-    void processBlock(juce::AudioBuffer<float>& audio, juce::MidiBuffer& midi) override;
+    // Allocates (not on the audio thread).
+    void prepareToPlay(double sampleRate, int samplesPerBlock);
+    void releaseResources();
+    // Output channel counts this build accepts on its one output bus (none for
+    // the MIDI FX; mono or stereo for the builds with internal audio).
+    bool supportsOutputChannels(int channels) const noexcept
+    {
+        return hasAudioOutput_ ? (channels == 1 || channels == 2) : channels == 0;
+    }
 
-    juce::AudioProcessorEditor* createEditor() override;
-    bool hasEditor() const override { return true; }
+    // One block. `midi` holds the host's input events (sorted by offset) and
+    // is replaced by the output events, as the 0.5 processor did. `audio`
+    // may have no channels (the MIDI FX). Real-time safe after prepareToPlay.
+    void processBlock(const chordengine::audio::AudioBlock& audio, chordengine::midi::MidiEventList& midi,
+                      const HostTransport& transport = {});
 
-    const juce::String getName() const override { return JucePlugin_Name; }
-    bool acceptsMidi() const override { return true; }
-    bool producesMidi() const override { return true; }
-    bool isMidiEffect() const override { return true; }
-    double getTailLengthSeconds() const override { return 0.0; }
-    int getNumPrograms() override { return 1; }
-    int getCurrentProgram() override { return 0; }
-    void setCurrentProgram(int) override {}
-    const juce::String getProgramName(int) override { return {}; }
-    void changeProgramName(int, const juce::String&) override {}
-    void getStateInformation(juce::MemoryBlock& destination) override;
-    void setStateInformation(const void* data, int sizeInBytes) override;
+    static constexpr std::size_t midiEventCapacity = 4096;
+
+    bool acceptsMidi() const noexcept { return true; }
+    bool producesMidi() const noexcept { return true; }
+    bool isMidiEffect() const noexcept { return !hasAudioOutput_; }
+    double getTailLengthSeconds() const noexcept { return hasAudioOutput_ ? 3.0 : 0.0; }
+
+    // The host state: a UTF-8 XML document (see State/PluginState.h), the
+    // same bytes 0.5.x wrote.
+    std::string getStateInformation() const;
+    void setStateInformation(const void* data, std::size_t sizeInBytes);
 
     chordengine::core::CoreConfiguration configurationSnapshot() const noexcept;
-    chordengine::state::PluginState stateSnapshot() const noexcept
+    chordengine::state::PluginState stateSnapshot() const;
+    void applyState(const chordengine::state::PluginState& state);
+
+    // ------------------------------------------------------------------
+    // Pack presets. A preset from an installed pack replaces the stock preset
+    // for chord generation until it is cleared (selecting a stock preset in
+    // the editor clears it). Message thread only; the audio thread picks the
+    // change up at its next block, lock-free.
+    // ------------------------------------------------------------------
+    using PackPreset = chordengine::state::PackPresetState;
+    bool setPackPreset(const PackPreset& preset);
+    void clearPackPreset();
+    std::optional<PackPreset> packPreset() const;
+
+    // ------------------------------------------------------------------
+    // Internal audio: the generated chords played by a built-in synth, piano
+    // or bass. Only builds with an audio output can sound.
+    // ------------------------------------------------------------------
+    using InternalSound = chordengine::state::InternalSound;
+    bool hasAudioOutput() const noexcept { return hasAudioOutput_; }
+    void setInternalAudioEnabled(bool enabled) noexcept;
+    bool internalAudioEnabled() const noexcept { return internalAudioEnabled_.load(std::memory_order_acquire); }
+    void setInternalSound(InternalSound sound) noexcept;
+    InternalSound internalSound() const noexcept
     {
-        return { configurationSnapshot() };
+        return static_cast<InternalSound>(internalSound_.load(std::memory_order_acquire));
     }
+    // The grid a recorded take is quantized to when it is exported (dragged
+    // out or written to a file); none exports it exactly as played.
+    using RecordQuantize = chordengine::midi::TakeQuantize;
+    void setRecordQuantize(RecordQuantize grid) noexcept;
+    RecordQuantize recordQuantize() const noexcept
+    {
+        return static_cast<RecordQuantize>(recordQuantize_.load(std::memory_order_acquire));
+    }
+    // FOLLOW DAW RECORD: when on, the recorder arms itself when the host
+    // starts recording and stores the take when it stops (see
+    // followHostRecording). Off by default; saved with the host state.
+    void setFollowHostRecord(bool enabled) noexcept;
+    bool followHostRecord() const noexcept { return followHostRecord_.load(std::memory_order_acquire); }
     bool setConfiguration(const chordengine::core::CoreConfiguration& configuration) noexcept;
     bool setKeyIndex(int keyIndex) noexcept;
     bool setScale(chordengine::core::ScaleId scale) noexcept;
@@ -61,6 +144,15 @@ public:
     static constexpr const char* helpFeedbackUrl = "https://music-prod.com/plugin/chordengine-feedback";
 
     // ------------------------------------------------------------------
+    // Licensing. The processor owns the licensing runtime, so the account
+    // check, the offline window and the trial clock run whether or not the
+    // editor is open; the editor only displays it and forwards its buttons.
+    // Message thread only.
+    chordengine::licensing::LicensingRuntime& licensing() noexcept { return *licensing_; }
+    // Where auth.json lives: Music-Prod/ChordEngine in Application Support,
+    // or a private temporary folder in the isolated test builds.
+    static std::filesystem::path defaultLicensingStorageDir();
+
     // Licensing gate. The audio path READS one lock-free flag; the message
     // thread (LicensingBoundary) is the only writer. When the gate is closed
     // an unlicensed trial has expired and the reference generates no chord at
@@ -93,7 +185,9 @@ public:
     void pushUiNoteOff(int channel, int note) noexcept;
 
     bool isRecorderRecording() const noexcept { return recorderState_.load(std::memory_order_acquire) == 2; }
-    bool exportRecorderTake(std::uint8_t newestFirstIndex, juce::File& destination) const;
+    bool exportRecorderTake(std::uint8_t newestFirstIndex, const std::filesystem::path& destination) const;
+    // The same file as bytes (what exportRecorderTake writes).
+    std::optional<std::string> exportRecorderTakeBytes(std::uint8_t newestFirstIndex) const;
     // Read-only take summary for the UI take rows (never used by the audio path).
     int recorderTakeNoteCount(std::uint8_t newestFirstIndex) const noexcept;
 
@@ -196,12 +290,22 @@ private:
         std::size_t eventCount = 0;
         double tempoBpm = 120.0;
         int noteCount = 0;
+        chordengine::midi::TakeGridAnchor anchor {};
+        int timeSignatureNumerator = 4;
+        int timeSignatureDenominator = 4;
     };
     static constexpr std::size_t recorderEventCapacity = 4096;
     void recordGeneratedEvent(const chordengine::midi::NoteEvent& event) noexcept;
     void resetRecorderCapture() noexcept;
     bool finalizeRecorderTake() noexcept;
     void resetRecorderForPlaybackBoundary() noexcept;
+    void followHostRecording() noexcept;
+    void renderInternalAudio(const chordengine::audio::AudioBlock& audio,
+                             const chordengine::midi::MidiEventList& generated) noexcept;
+    // Audio thread only: the host transport's record state last block, and
+    // whether the current take was armed by it (see followHostRecording).
+    bool hostWasRecording_ = false;
+    bool hostArmedTake_ = false;
     void acquireRecorderCapture() noexcept;
     void releaseRecorderCapture() noexcept;
 
@@ -214,10 +318,37 @@ private:
         bool noteOn = false;
     };
     static constexpr int uiMidiQueueCapacity = 64;
-    void drainUiMidi(juce::MidiBuffer& destination) noexcept;
-    juce::AbstractFifo uiMidiFifo_ { uiMidiQueueCapacity };
+    void drainUiMidi(chordengine::midi::MidiEventList& destination) noexcept;
+    // Single-producer / single-consumer ring: the message thread writes at
+    // uiMidiWrite_, the audio thread reads at uiMidiRead_. One slot stays free.
     std::array<UiMidiEvent, uiMidiQueueCapacity> uiMidiEvents_ {};
+    std::atomic<int> uiMidiWrite_ { 0 };
+    std::atomic<int> uiMidiRead_ { 0 };
+    void pushUiEvent(const UiMidiEvent& event) noexcept;
+    // The current block's transport (audio thread).
+    HostTransport transport_ {};
+    // Preallocated in prepareToPlay: the block's output events.
+    chordengine::midi::MidiEventList blockOutput_;
     chordengine::core::ChordEngineCore core_;
+    const bool hasAudioOutput_;
+
+    // Pack preset hand-off: the message thread writes pendingCustomPreset_
+    // under customPresetAccess_ and bumps the generation; the audio thread
+    // copies it only if it can take the flag without waiting.
+    mutable std::atomic_flag customPresetAccess_ = ATOMIC_FLAG_INIT;
+    chordengine::core::CustomChordPreset pendingCustomPreset_ {};
+    bool pendingCustomPresetActive_ = false;
+    std::atomic<std::uint32_t> customPresetGeneration_ { 0 };
+    std::uint32_t appliedCustomPresetGeneration_ = 0;
+    void applyCustomPresetFromAudioThread() noexcept;
+    // What the editor and the host state see; message thread / state calls.
+    mutable std::atomic_flag packPresetLock_ = ATOMIC_FLAG_INIT;
+    std::optional<PackPreset> packPresetSelection_;
+
+    chordengine::audio::InternalSynth internalSynth_;
+    std::atomic<bool> internalAudioEnabled_ { CHORDENGINE_INTERNAL_AUDIO_DEFAULT_ON != 0 };
+    std::atomic<std::uint8_t> internalSound_ { 0 };
+    bool internalAudioWasEnabled_ = false; // audio thread
     static_assert(std::atomic<std::uint64_t>::is_always_lock_free,
                   "The MIDI-thread configuration snapshot must be lock-free");
     static_assert(std::atomic<bool>::is_always_lock_free,
@@ -235,7 +366,9 @@ private:
     std::array<std::atomic<bool>, 16> sustainPedalDown_ {};
     std::atomic<std::uint32_t> activeTriggerCount_ { 0 };
     std::atomic<std::uint32_t> activeOutputNoteCount_ { 0 };
-    std::atomic<bool> licensingGateOpen_ { true };
+    // Closed until the licensing runtime has published its first decision
+    // (in the constructor, before any audio block).
+    std::atomic<bool> licensingGateOpen_ { false };
     std::atomic<bool> playbackActivityPending_ { false };
     std::atomic<std::uint8_t> recorderState_ { 0 }; // idle, armed, recording, transitioning
     std::atomic_flag recorderCaptureAccess_ = ATOMIC_FLAG_INIT;
@@ -253,10 +386,18 @@ private:
     std::atomic<std::uint64_t> processedSampleCount_ { 0 };
     double recorderSampleRate_ = 44100.0;
     double recorderTempoBpm_ = 120.0;
+    chordengine::midi::TakeGridAnchor recorderAnchor_ {};
+    int recorderTimeSignatureNumerator_ = 4;
+    int recorderTimeSignatureDenominator_ = 4;
+    void captureRecorderGridAnchor(const HostTransport& position, int sampleOffset) noexcept;
+    std::atomic<std::uint8_t> recordQuantize_ { 0 };
+    std::atomic<bool> followHostRecord_ { false };
     bool recorderOverflow_ = false;
     mutable std::atomic_flag recorderTakeAccess_ = ATOMIC_FLAG_INIT;
     chordengine::midi::MidiNoteTracker tracker_;
     chordengine::core::CoreResult coreResult_;
 
-    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(ChordEngineAudioProcessor)
+    // Declared last: destroyed first, while the gate it publishes to exists.
+    std::filesystem::path isolatedLicensingDir_;
+    std::unique_ptr<chordengine::licensing::LicensingRuntime> licensing_;
 };
