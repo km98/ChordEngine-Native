@@ -22,7 +22,7 @@ endif()
 # line (0.4.0) and replaces it - one product, one implementation, one
 # entitlement, both plug-in formats and every supported DAW. 0.5.1 moves the
 # licence check and the persisted trial clock into the processor.
-set(CHORDENGINE_VERSION "0.5.1")
+set(CHORDENGINE_VERSION "0.5.3")
 
 project(ChordEngineNative VERSION ${CHORDENGINE_VERSION} LANGUAGES C CXX)
 
