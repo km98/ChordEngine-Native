@@ -57,6 +57,12 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Source: "{#StagedBundle}\Contents\*"; DestDir: "{commoncf}\VST3\{#AppName}.vst3\Contents"; \
     Flags: ignoreversion recursesubdirs createallsubdirs
 
+[InstallDelete]
+; An older single-file build (a plain ChordEngine.vst3 DLL, not a bundle folder)
+; would block the bundle folder of the same name. "files" removes only a FILE by
+; that name; an installed bundle folder (upgrade) is not touched here.
+Type: files; Name: "{commoncf}\VST3\{#AppName}.vst3"
+
 [UninstallDelete]
 ; Only the bundle directory this installer created; the shared VST3 folder stays.
 Type: dirifempty; Name: "{commoncf}\VST3\{#AppName}.vst3\Contents\x86_64-win"
