@@ -290,38 +290,38 @@ int main(int argc, char** argv)
             if (scaling != nullptr)
                 check(scaling->setContentScaleFactor(1.0f) == kResultTrue, "setContentScaleFactor(1)" + r);
             ViewRect size {};
-            check(view->getSize(&size) == kResultOk && size.getWidth() == 800 && size.getHeight() == 650,
-                  "getSize is the 800 x 650 design" + r);
+            check(view->getSize(&size) == kResultOk && size.getWidth() == 800 && size.getHeight() == 800,
+                  "getSize is the 800 x 800 design" + r);
             check(view->canResize() == kResultTrue, "the view is resizable" + r);
             check(view->attached(parent, kPlatformTypeHWND) == kResultOk, "attached(HWND)" + r);
             pump(250);
             HWND child = editorChild(parent);
             check(child != nullptr, "the editor window is a child of the host window" + r);
             if (child != nullptr)
-                check(clientSize(child).cx == 800 && clientSize(child).cy == 650, "the editor window is 800 x 650" + r);
+                check(clientSize(child).cx == 800 && clientSize(child).cy == 800, "the editor window is 800 x 800" + r);
             HWND field = child != nullptr ? FindWindowExW(child, nullptr, L"EDIT", nullptr) : nullptr;
             check(field != nullptr, "the licence key field exists" + r);
 
             // The host resizes (within the constraints, aspect kept).
             ViewRect wanted(0, 0, 1000, 1000);
             check(view->checkSizeConstraint(&wanted) == kResultTrue && wanted.getWidth() == 1000
-                      && wanted.getHeight() == 813,
+                      && wanted.getHeight() == 1000,
                   "checkSizeConstraint keeps the aspect" + r);
             check(view->onSize(&wanted) == kResultOk, "onSize" + r);
             pump(50);
             if (child != nullptr)
-                check(clientSize(child).cx == 1000 && clientSize(child).cy == 813, "the window follows onSize" + r);
+                check(clientSize(child).cx == 1000 && clientSize(child).cy == 1000, "the window follows onSize" + r);
             ViewRect tooBig(0, 0, 5000, 5000);
             view->checkSizeConstraint(&tooBig);
-            check(tooBig.getWidth() == 1280 && tooBig.getHeight() == 1040, "sizes clamp at 1280 x 1040" + r);
+            check(tooBig.getWidth() == 1280 && tooBig.getHeight() == 1280, "sizes clamp at 1280 x 1280" + r);
 
             // The host's display scale: 150 % asks for 1.5x the pixels.
             if (scaling != nullptr)
             {
                 const int before = frame.resizes;
                 check(scaling->setContentScaleFactor(1.5f) == kResultTrue, "setContentScaleFactor(1.5)" + r);
-                check(frame.resizes == before + 1 && frame.lastWidth == 1500 && frame.lastHeight == 1220,
-                      "150 %: the view asks the host for 1500 x 1220 (" + std::to_string(frame.lastWidth) + " x "
+                check(frame.resizes == before + 1 && frame.lastWidth == 1500 && frame.lastHeight == 1500,
+                      "150 %: the view asks the host for 1500 x 1500 (" + std::to_string(frame.lastWidth) + " x "
                           + std::to_string(frame.lastHeight) + ")" + r);
                 pump(50);
                 if (child != nullptr)
@@ -343,7 +343,7 @@ int main(int argc, char** argv)
             // page, then INFO with a key typed into the native field.
             if (round == 0 && child != nullptr)
             {
-                ViewRect design(0, 0, 800, 650);
+                ViewRect design(0, 0, 800, 800);
                 view->onSize(&design);
                 InvalidateRect(child, nullptr, FALSE);
                 pump(150);
