@@ -175,7 +175,8 @@ int main()
             {
                 bool seen = false;
                 for (const auto& known : distinct)
-                    seen = seen || chordPitchClasses(known) == chordPitchClasses(step.asString());
+                    seen = seen || (chordPitchClasses(known) == chordPitchClasses(step.asString())
+                                    && rootOf(known) == rootOf(step.asString()));
                 if (!seen)
                     distinct.push_back(step.asString());
             }
@@ -184,7 +185,7 @@ int main()
             {
                 int root = -1;
                 const auto got = resolvedPitchClasses(preset, 48 + whiteKeys[step], scale->id, key, root);
-                require(got == *chordPitchClasses(distinct[step]),
+                require(got == *chordPitchClasses(distinct[step]) && root == rootOf(distinct[step]),
                         preset.name + ": white key " + std::to_string(step + 1) + " plays " + distinct[step]);
             }
             ++presetsChecked;
