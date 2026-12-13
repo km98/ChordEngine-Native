@@ -9,12 +9,15 @@
 #include "PluginProcessor.h"
 #include "UI/EditorHost.h"
 
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <fstream>
 #include <memory>
 #include <sstream>
 #include <string>
+#include <vector>
 
 namespace
 {
@@ -77,7 +80,7 @@ NSView* openEditor(TestHost& host, const std::filesystem::path& storage)
 {
     ui::EditorOptions options;
     options.storageDirectory = storage;
-    return ui::createEditorViewWithOptions(host, 800, 650, std::move(options));
+    return ui::createEditorViewWithOptions(host, 800, 800, std::move(options));
 }
 } // namespace
 
@@ -144,6 +147,76 @@ int main()
                   "transpose target highest");
             check(ui::clickEditorControl(editor, "transpose-whole"), "transpose whole clickable");
 
+            // NOTES: the four choices set the processor; the boxes follow.
+            check(ui::selectEditorItem(editor, "chord-selector", 5) && ui::selectEditorItem(editor, "key-selector", 1)
+                      && ui::selectEditorItem(editor, "scale-selector", 1),
+                  "setup: Dreamy, C major");
+            ui::refreshEditor(editor);
+            check(processor.configurationSnapshot().chordSize == chordengine::core::ChordSize::preset,
+                  "NOTES starts at PRESET");
+            check(ui::editorControlText(editor, "chord-boxes-label") == "CHORDS - C MAJOR", "the boxes' caption");
+            const std::array<std::pair<const char*, chordengine::core::ChordSize>, 4> sizes { {
+                { "chord-notes-3", chordengine::core::ChordSize::three },
+                { "chord-notes-4", chordengine::core::ChordSize::four },
+                { "chord-notes-5", chordengine::core::ChordSize::five },
+                { "chord-notes-preset", chordengine::core::ChordSize::preset } } };
+            const std::array<const char*, 4> firstName { "C", "Cmaj7", "Cmaj9", nullptr };
+            const std::array<const char*, 4> seventhName { "Bdim", "Bm7b5", "Bm11b5", nullptr };
+            const auto fields = [](const std::string& text)
+            {
+                std::vector<std::string> parts;
+                std::size_t start = 0;
+                for (std::size_t bar = text.find('|'); bar != std::string::npos; bar = text.find('|', start))
+                {
+                    parts.push_back(text.substr(start, bar - start));
+                    start = bar + 1;
+                }
+                parts.push_back(text.substr(start));
+                return parts;
+            };
+            for (std::size_t index = 0; index < sizes.size(); ++index)
+            {
+                const std::string name = sizes[index].first;
+                check(ui::clickEditorControl(editor, sizes[index].first), name + " clickable");
+                check(processor.configurationSnapshot().chordSize == sizes[index].second, name + " sets NOTES");
+                ui::refreshEditor(editor);
+                const auto one = fields(ui::editorControlText(editor, "chord-box-1"));
+                const auto seven = fields(ui::editorControlText(editor, "chord-box-7"));
+                check(one.size() == 5 && seven.size() == 5, name + ": boxes report their fields");
+                if (one.size() != 5 || seven.size() != 5)
+                    continue;
+                check(one[0] == "I" && seven[0] == "vii\xC2\xB0", name + ": degree numerals");
+                check(one[3].rfind("KEY ", 0) == 0 && seven[3].rfind("KEY ", 0) == 0, name + ": the keys are shown");
+                if (firstName[index] == nullptr)
+                {
+                    check(!one[1].empty() && !seven[1].empty(), name + ": the preset's chords are named");
+                    continue;
+                }
+                const auto noteCount = [](const std::string& notes)
+                { return notes.empty() ? 0 : 1 + static_cast<int>(std::count(notes.begin(), notes.end(), ' ')); };
+                check(one[1] == firstName[index] && seven[1] == seventhName[index],
+                      name + ": names " + one[1] + " / " + seven[1]);
+                check(noteCount(one[2]) == static_cast<int>(index) + 3 && noteCount(seven[2]) == static_cast<int>(index) + 3,
+                      name + ": the boxes list " + std::to_string(index + 3) + " notes");
+            }
+            // A played chord lights its box (and only that box), with its notes.
+            check(ui::clickEditorControl(editor, "chord-notes-4"), "NOTES 4");
+            runBlock(processor, { MidiEvent::noteOn(0, 1, 60, 100) });
+            ui::refreshEditor(editor);
+            int litBoxes = 0;
+            for (int box = 1; box <= 7; ++box)
+            {
+                const auto text = ui::editorControlText(editor, "chord-box-" + std::to_string(box));
+                if (text.size() > 4 && text.compare(text.size() - 4, 4, "|lit") == 0)
+                {
+                    ++litBoxes;
+                    check(text.find("|KEY C4|") != std::string::npos, "the lit box shows the played key: " + text);
+                }
+            }
+            check(litBoxes == 1, "exactly one box lights while C4 plays");
+            runBlock(processor, { MidiEvent::noteOff(0, 1, 60) });
+            check(ui::clickEditorControl(editor, "chord-notes-preset"), "back to PRESET");
+
             // Velocity.
             check(!ui::setEditorSliderValue(editor, "fixed-velocity-slider", 77),
                   "fixed velocity is inactive outside Fixed mode");
@@ -208,9 +281,35 @@ int main()
                 ui::resizeEditorTo(editor, width);
                 const CGRect piano = ui::editorControlBounds(editor, "piano-display");
                 check(std::lround(editor.frame.size.width) == width
-                          && std::lround(editor.frame.size.height) == std::lround(width * 650.0 / 800.0),
+                          && std::lround(editor.frame.size.height) == std::lround(width * 800.0 / 800.0),
                       "resize to " + std::to_string(width));
                 check(std::abs(piano.size.width - 720.0 * width / 800.0) <= 1.0, "piano scales at " + std::to_string(width));
+                // The NOTES row and the boxes: inside the editor, clear of
+                // each other and of the controls around them.
+                std::vector<std::string> ids { "chord-boxes-label", "chord-notes-label", "chord-notes-preset",
+                                               "chord-notes-3", "chord-notes-4", "chord-notes-5" };
+                for (int box = 1; box <= 7; ++box)
+                    ids.push_back("chord-box-" + std::to_string(box));
+                const std::vector<std::string> neighbours { "piano-display", "chord-selector", "preset-previous",
+                                                            "preset-next", "key-selector", "scale-selector",
+                                                            "transpose-label", "recorder-action", "follow-host-record" };
+                const CGRect frame = CGRectMake(0, 0, editor.frame.size.width, editor.frame.size.height);
+                for (std::size_t a = 0; a < ids.size(); ++a)
+                {
+                    const CGRect r = ui::editorControlBounds(editor, ids[a]);
+                    check(ui::isEditorControlVisible(editor, ids[a]) && CGRectContainsRect(frame, r) && r.size.width > 0,
+                          ids[a] + " is shown inside the editor at " + std::to_string(width));
+                    for (std::size_t b = a + 1; b < ids.size(); ++b)
+                        check(!CGRectIntersectsRect(r, ui::editorControlBounds(editor, ids[b])),
+                              ids[a] + " clear of " + ids[b] + " at " + std::to_string(width));
+                    for (const auto& other : neighbours)
+                        check(!CGRectIntersectsRect(r, ui::editorControlBounds(editor, other)),
+                              ids[a] + " clear of " + other + " at " + std::to_string(width));
+                }
+                const CGRect box = ui::editorControlBounds(editor, "chord-box-1");
+                check(std::abs(box.size.width - 96.0 * width / 800.0) <= 1.0
+                          && std::abs(box.size.height - 116.0 * width / 800.0) <= 1.0,
+                      "the boxes scale at " + std::to_string(width));
             }
             ui::resizeEditorTo(editor, 3000);
             check(std::lround(editor.frame.size.width) == 1280, "resize clamps at 1280");

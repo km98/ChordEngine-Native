@@ -16,6 +16,13 @@ enum class ChordPresetId : std::uint8_t
     rAndB, neoSoul, loFi, house, deep, ambient
 };
 
+// How many notes a chord has (0.6.0, the editor's NOTES choice). `preset`
+// plays each key's chord as its preset maps it (0.5.x behaviour, the
+// default); three / four / five play the triad, seventh or ninth chord of the
+// key's scale degree on every key instead (stacked thirds of the scale).
+enum class ChordSize : std::uint8_t { preset, three, four, five };
+inline constexpr std::size_t chordSizeCount = 4;
+
 struct ChordToneTemplate
 {
     std::uint8_t stack = 0;
@@ -61,11 +68,24 @@ public:
     static const ChordTemplateDefinition* chordTemplate(std::size_t index) noexcept;
     static std::optional<std::uint8_t> triggerCode(ChordPresetId preset, int midiNote) noexcept;
     static std::optional<ResolvedChord> resolve(ChordPresetId preset, int midiNote,
-                                                ScaleId scale, int keyIndex) noexcept;
+                                                ScaleId scale, int keyIndex,
+                                                ChordSize size = ChordSize::preset) noexcept;
     // The same resolution for a trigger map that is not built in (a preset
     // from an installed pack). `triggerMap` holds triggerCount codes.
     static std::optional<ResolvedChord> resolve(const std::uint8_t* triggerMap, int midiNote,
-                                                ScaleId scale, int keyIndex) noexcept;
+                                                ScaleId scale, int keyIndex,
+                                                ChordSize size = ChordSize::preset) noexcept;
+    // The chord of scale degree `degree` (1..7) built from stacked thirds of
+    // the scale: 3 notes a triad, 4 a seventh chord, 5 a ninth chord. A
+    // minor ninth is kept only on a dominant seventh (7b9); elsewhere the
+    // fifth note is the perfect eleventh over a minor third (m11, m11b5), else
+    // the root an octave up, so every chord has exactly `noteCount` notes.
+    static std::optional<ResolvedChord> stackedChord(ScaleId scale, int keyIndex, int degree,
+                                                     int noteCount) noexcept;
+    // The trigger key the editor shows for a degree (1..7): the first key
+    // mapped to it, searching the white keys of C4..B4, then their black
+    // keys, then the octaves outwards. -1 when no key plays the degree.
+    static int displayTriggerForDegree(const std::uint8_t* triggerMap, int degree) noexcept;
     // Highest valid trigger code: degree (code % 7) and template (code / 7).
     static constexpr std::uint8_t maximumTriggerCode = 7 * templateCount - 1;
 };

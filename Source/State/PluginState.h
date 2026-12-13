@@ -25,7 +25,7 @@ struct PackPresetState
 enum class InternalSound : std::uint8_t { synth, piano, bass };
 
 // Persistent user-controlled settings only: key, scale, chord preset (stock or
-// pack), transpose target and octave, velocity mode and fixed velocity, and
+// pack), notes per chord (0.6.0, attribute chordNotes, absent = preset), transpose target and octave, velocity mode and fixed velocity, and
 // the internal-audio switch and sound, and the recorder's export quantize
 // grid. Licensing, update, recorder,
 // sustain/panic and held-note state are deliberately NOT part of this

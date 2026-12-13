@@ -21,6 +21,7 @@ struct CoreConfiguration
     TransposeConfiguration transpose{};
     VelocityMode velocityMode = VelocityMode::dynamic;
     std::uint8_t fixedVelocity = 100;
+    ChordSize chordSize = ChordSize::preset;
 };
 
 struct CoreResult

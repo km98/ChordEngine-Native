@@ -46,7 +46,7 @@ bool sameConfiguration(const Config& a, const Config& b) noexcept
     return a.keyIndex == b.keyIndex && a.scale == b.scale && a.preset == b.preset
         && a.velocityMode == b.velocityMode && a.fixedVelocity == b.fixedVelocity
         && a.transpose.target == b.transpose.target
-        && a.transpose.octaveSteps == b.transpose.octaveSteps;
+        && a.transpose.octaveSteps == b.transpose.octaveSteps && a.chordSize == b.chordSize;
 }
 
 std::string describe(const Config& c)
@@ -57,7 +57,8 @@ std::string describe(const Config& c)
         + " target=" + str(static_cast<int>(c.transpose.target))
         + " octave=" + str(c.transpose.octaveSteps)
         + " mode=" + str(static_cast<int>(c.velocityMode))
-        + " fixed=" + str(static_cast<int>(c.fixedVelocity));
+        + " fixed=" + str(static_cast<int>(c.fixedVelocity))
+        + " notes=" + str(static_cast<int>(c.chordSize));
 }
 
 void requireSame(const Config& actual, const Config& expected, const std::string& context)
@@ -488,6 +489,74 @@ void testState051Fixtures()
     }
     casePassed("H the 0.5.1 AU and VST3 state bytes restore every field, and this build writes the same document");
 }
+void testChordNotes()
+{
+    using chordengine::core::ChordSize;
+    // The default (the preset's own chords) is not written at all: a default
+    // state is the document 0.5.x wrote, and 0.5.x reads 0.6 states.
+    {
+        ChordEngineAudioProcessor processor;
+        require(processor.configurationSnapshot().chordSize == ChordSize::preset, "NOTES defaults to the preset");
+        const auto root = chordengine::state::parseXmlRoot(serializeState(processor));
+        require(root.has_value() && !root->has("chordNotes"), "the default NOTES is not written");
+    }
+    // Each size round-trips through the host state.
+    for (const auto size : { ChordSize::three, ChordSize::four, ChordSize::five, ChordSize::preset })
+    {
+        ChordEngineAudioProcessor processor;
+        applyNonDefault(processor);
+        require(processor.setChordSize(size), "setChordSize");
+        const auto bytes = serializeState(processor);
+        ChordEngineAudioProcessor restored;
+        restoreState(restored, bytes);
+        requireSame(restored.configurationSnapshot(), processor.configurationSnapshot(),
+                    "NOTES " + str(static_cast<int>(size)) + " round trip");
+    }
+    // The written tokens, and a payload with an unknown token is refused whole.
+    {
+        ChordEngineAudioProcessor processor;
+        require(processor.setChordSize(ChordSize::four), "setChordSize four");
+        const auto root = chordengine::state::parseXmlRoot(serializeState(processor));
+        require(root.has_value() && root->get("chordNotes") == "4", "NOTES 4 is written as chordNotes=\"4\"");
+        for (const auto* bad : { "6", "", "three", "2" })
+        {
+            ChordEngineAudioProcessor target;
+            require(target.setChordSize(ChordSize::five), "setup five");
+            restoreState(target, payloadWith("chordNotes", bad));
+            require(target.configurationSnapshot().chordSize == ChordSize::five,
+                    std::string("chordNotes=\"") + bad + "\" is refused and the current state kept");
+        }
+        ChordEngineAudioProcessor target;
+        restoreState(target, payloadWith("chordNotes", "3"));
+        require(target.configurationSnapshot().chordSize == ChordSize::three, "chordNotes=\"3\" is read");
+    }
+    // Old (0.5.1) states carry no NOTES: they load with the preset's chords,
+    // even into an instance set to another size.
+    for (const auto* name : { "au-midifx-custom.state", "au-instrument-custom.state" })
+    {
+        ChordEngineAudioProcessor processor;
+        require(processor.setChordSize(ChordSize::five), "setup five");
+        restoreState(processor, fixture(name));
+        requireCustom051(processor, std::string(name) + " with NOTES");
+        require(processor.configurationSnapshot().chordSize == ChordSize::preset,
+                std::string(name) + ": an old state plays the preset's chords");
+    }
+    {
+        ChordEngineAudioProcessor processor;
+        require(processor.setChordSize(ChordSize::three), "setup three");
+        restoreState(processor, withoutVst3Trailer(fixture("vst3-default.state")));
+        require(processor.configurationSnapshot().chordSize == ChordSize::preset, "vst3-default.state: preset chords");
+    }
+    // Restored NOTES reach the MIDI output.
+    {
+        ChordEngineAudioProcessor source;
+        require(source.setChordSize(ChordSize::five), "setup five");
+        ChordEngineAudioProcessor restored;
+        restoreState(restored, serializeState(source));
+        require(renderTrigger(restored, 60, 100).size() == 5, "a restored NOTES 5 plays five notes");
+    }
+    casePassed("I NOTES (chordNotes): default not written, sizes round-trip, bad tokens refused, old states load as preset");
+}
 } // namespace
 
 int main()
@@ -501,6 +570,7 @@ int main()
     testMidiAfterRestore();
     testInstanceIndependence();
     testState051Fixtures();
+    testChordNotes();
 
     std::cout << "ChordEngine state persistence: " << casesPassed << " cases passed\n";
     return EXIT_SUCCESS;

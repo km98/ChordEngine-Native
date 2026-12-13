@@ -94,6 +94,7 @@ endif()
 # --- the MIDI engine, synth and host state ----------------------------------------------
 add_library(ChordEngineEngine STATIC
     Source/Core/ChordEngineCore.cpp
+    Source/Core/ChordNames.cpp
     Source/Core/ChordPresetSystem.cpp
     Source/Core/ScaleSystem.cpp
     Source/Core/TransposeEngine.cpp

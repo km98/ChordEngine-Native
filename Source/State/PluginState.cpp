@@ -33,6 +33,12 @@ constexpr std::array<const char*, 12> presetTokens {
     "rAndB", "neoSoul", "loFi", "house", "deep", "ambient" };
 constexpr std::array<const char*, 3> targetTokens { "whole", "lowest", "highest" };
 constexpr std::array<const char*, 3> velocityTokens { "dynamic", "maximum", "fixed" };
+// NOTES (0.6.0). Written only when not "preset", so a state with the
+// default stays byte-identical to 0.5.x and 0.5.x reads 0.6 states (it
+// ignores the unknown attribute and plays the preset's chords).
+constexpr std::array<const char*, 4> chordSizeTokens { "preset", "3", "4", "5" };
+static_assert(chordSizeTokens.size() == chordengine::core::chordSizeCount,
+              "every ChordSize needs a persisted token");
 constexpr std::array<const char*, 3> voicingTokens { "close", "spread", "open" };
 constexpr std::array<const char*, 3> soundTokens { "synth", "piano", "bass" };
 constexpr std::array<const char*, 2> switchTokens { "off", "on" };
@@ -132,7 +138,8 @@ bool isValid(const CoreConfiguration& configuration) noexcept
         && chordengine::core::ScaleSystem::keyOffset(configuration.keyIndex).has_value()
         && configuration.transpose.octaveSteps >= chordengine::core::TransposeEngine::minimumOctaveSteps
         && configuration.transpose.octaveSteps <= chordengine::core::TransposeEngine::maximumOctaveSteps
-        && configuration.fixedVelocity >= 1 && configuration.fixedVelocity <= 127;
+        && configuration.fixedVelocity >= 1 && configuration.fixedVelocity <= 127
+        && static_cast<std::size_t>(configuration.chordSize) < chordengine::core::chordSizeCount;
 }
 } // namespace
 
@@ -150,6 +157,8 @@ std::string serialize(const PluginState& state)
     root.set("transposeOctave", std::to_string(configuration.transpose.octaveSteps));
     root.set("velocityMode", velocityTokens[static_cast<std::size_t>(configuration.velocityMode)]);
     root.set("fixedVelocity", std::to_string(static_cast<int>(configuration.fixedVelocity)));
+    if (configuration.chordSize != chordengine::core::ChordSize::preset)
+        root.set("chordNotes", chordSizeTokens[static_cast<std::size_t>(configuration.chordSize)]);
     if (state.packPreset.has_value())
     {
         const auto& pack = *state.packPreset;
@@ -262,6 +271,15 @@ std::optional<PluginState> deserialize(const void* data, std::size_t sizeInBytes
             // Range-check before narrowing so an out-of-range value cannot wrap.
             if (!parsed.has_value() || *parsed < 1 || *parsed > 127) return false;
             configuration.fixedVelocity = static_cast<std::uint8_t>(*parsed);
+            return true;
+        }))
+        return std::nullopt;
+
+    if (!readField(*root, "chordNotes", [&](const std::string& value)
+        {
+            const auto index = tokenIndex(chordSizeTokens, value);
+            if (!index.has_value()) return false;
+            configuration.chordSize = static_cast<chordengine::core::ChordSize>(*index);
             return true;
         }))
         return std::nullopt;

@@ -280,6 +280,38 @@ public:
     void paint(st::Canvas& canvas, Rect bounds) override;
 };
 
+// One chord box of the NOTES row (0.6.0): the scale degree, the chord's
+// name, its notes from the highest down, and the key that plays it. The box
+// of the chord being played lights up.
+struct ChordBoxView
+{
+    std::string numeral;             // "ii", "vii°"
+    std::string name;                // "Dm7"; empty: no key plays this degree
+    std::vector<std::string> notes;  // highest first
+    std::string keyText;             // "KEY D4"
+    bool lit = false;
+    bool operator==(const ChordBoxView& other) const
+    {
+        return numeral == other.numeral && name == other.name && notes == other.notes
+            && keyText == other.keyText && lit == other.lit;
+    }
+};
+
+class ChordBox final : public Widget
+{
+public:
+    static constexpr float designWidth = 96.0f;
+    static constexpr float designHeight = 116.0f;
+    explicit ChordBox(std::string identifier) : Widget(std::move(identifier)) {}
+    void setView(const ChordBoxView& view);
+    const ChordBoxView& view() const noexcept { return view_; }
+    bool interactive() const override { return false; }
+    void paint(st::Canvas& canvas, Rect bounds) override;
+
+private:
+    ChordBoxView view_;
+};
+
 // The product wordmark in the system script face.
 class Wordmark final : public Widget
 {

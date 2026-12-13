@@ -26,14 +26,15 @@ public:
     virtual std::string hostName() const { return {}; }
 };
 
-// The editor geometry (points). The 800x650 design scales between the two
-// bounds with its aspect ratio.
+// The editor geometry (points). The 800x800 design (0.6.0; 800x650 before
+// the NOTES row and chord boxes) scales between the two bounds with its
+// aspect ratio.
 inline constexpr int editorDesignWidth = 800;
-inline constexpr int editorDesignHeight = 650;
+inline constexpr int editorDesignHeight = 800;
 inline constexpr int editorMinimumWidth = 640;
-inline constexpr int editorMinimumHeight = 520;
+inline constexpr int editorMinimumHeight = 640;
 inline constexpr int editorMaximumWidth = 1280;
-inline constexpr int editorMaximumHeight = 1040;
+inline constexpr int editorMaximumHeight = 1280;
 
 // The editor's preferred size for a given width (keeps the design aspect).
 void editorSizeForWidth(int width, int& outWidth, int& outHeight);

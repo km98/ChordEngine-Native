@@ -7,7 +7,7 @@
 // a native EDIT control so typing, pasting (Ctrl+V or the right-click menu)
 // and IME work as everywhere else in Windows.
 //
-// Sizes: the editor lays out in points (the 800 x 650 design); the window is
+// Sizes: the editor lays out in points (the 800 x 800 design); the window is
 // in pixels. `scale` is pixels per point (the monitor's DPI / 96, or the
 // factor a VST3 host sets through IPlugViewContentScaleSupport).
 // =====================================================================

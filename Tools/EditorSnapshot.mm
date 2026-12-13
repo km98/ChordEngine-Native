@@ -229,40 +229,55 @@ int main(int argc, const char* argv[])
             SnapshotHost host(processor);
             chordengine::ui::EditorOptions options;
             options.storageDirectory = stateDirectory;
-            NSView* editor = chordengine::ui::createEditorViewWithOptions(host, 800, 650, std::move(options));
+            NSView* editor = chordengine::ui::createEditorViewWithOptions(host, 800, 800, std::move(options));
 
-            ok = snapshot(editor, 800, 650, "") && ok;
-            ok = snapshot(editor, 640, 520, "") && ok;
-            ok = snapshot(editor, 1280, 1040, "") && ok;
+            ok = snapshot(editor, 800, 800, "") && ok;
+            ok = snapshot(editor, 640, 640, "") && ok;
+            ok = snapshot(editor, 1280, 1280, "") && ok;
 
             runBlock(processor, { MidiEvent::noteOn(0, 1, 60, 100) });
-            ok = snapshot(editor, 800, 650, "-live") && ok;
+            ok = snapshot(editor, 800, 800, "-live") && ok;
             runBlock(processor, { MidiEvent::noteOff(0, 1, 60) });
 
+            // 0.6.0 NOTES: 3, 4 and 5 notes, and a played chord lighting its box.
+            using chordengine::core::ChordSize;
+            processor.setChordSize(ChordSize::three);
+            ok = snapshot(editor, 800, 800, "-notes3") && ok;
+            processor.setChordSize(ChordSize::four);
+            ok = snapshot(editor, 800, 800, "-notes4") && ok;
+            processor.setChordSize(ChordSize::five);
+            ok = snapshot(editor, 800, 800, "-notes5") && ok;
+            ok = snapshot(editor, 640, 640, "-notes5") && ok;
+            ok = snapshot(editor, 1280, 1280, "-notes5") && ok;
+            runBlock(processor, { MidiEvent::noteOn(0, 1, 62, 100) });
+            ok = snapshot(editor, 800, 800, "-notes5-live") && ok;
+            runBlock(processor, { MidiEvent::noteOff(0, 1, 62) });
+            processor.setChordSize(ChordSize::preset);
+
             processor.armRecorder();
-            ok = snapshot(editor, 800, 650, "-armed") && ok;
+            ok = snapshot(editor, 800, 800, "-armed") && ok;
             runBlock(processor, { MidiEvent::noteOn(0, 1, 55, 100), MidiEvent::noteOff(256, 1, 55) });
             processor.stopRecorder();
             runBlock(processor, {});
             processor.setVelocityMode(chordengine::core::VelocityMode::fixed);
             processor.setRecordQuantize(chordengine::midi::TakeQuantize::quarterStep);
             processor.setFollowHostRecord(true);
-            ok = snapshot(editor, 800, 650, "-recorder") && ok;
-            ok = snapshot(editor, 640, 520, "-recorder") && ok;
-            ok = snapshot(editor, 1280, 1040, "-recorder") && ok;
+            ok = snapshot(editor, 800, 800, "-recorder") && ok;
+            ok = snapshot(editor, 640, 640, "-recorder") && ok;
+            ok = snapshot(editor, 1280, 1280, "-recorder") && ok;
             processor.setRecordQuantize(chordengine::midi::TakeQuantize::none);
             processor.setFollowHostRecord(false);
 
             if (chordengine::ui::clickEditorControl(editor, "info-button"))
             {
-                ok = snapshot(editor, 800, 650, "-info") && ok;
-                ok = snapshot(editor, 640, 520, "-info") && ok;
-                ok = snapshot(editor, 1280, 1040, "-info") && ok;
+                ok = snapshot(editor, 800, 800, "-info") && ok;
+                ok = snapshot(editor, 640, 640, "-info") && ok;
+                ok = snapshot(editor, 1280, 1280, "-info") && ok;
                 // The activation result line with real text: signed out, the
                 // licensing boundary refuses locally and says what is missing.
                 chordengine::ui::setEditorFieldText(editor, "license-key-editor", "PC-7QF2-3MHD-NX4T-9BKR");
                 ok = chordengine::ui::clickEditorControl(editor, "license-activate") && ok;
-                ok = snapshot(editor, 800, 650, "-info-activation") && ok;
+                ok = snapshot(editor, 800, 800, "-info-activation") && ok;
             }
             else
                 ok = false;
@@ -286,24 +301,24 @@ int main(int argc, const char* argv[])
             chordengine::ui::EditorOptions options;
             options.storageDirectory = packState;
             options.packTransport = std::make_unique<SnapshotStoreTransport>();
-            NSView* editor = chordengine::ui::createEditorViewWithOptions(host, 800, 650, std::move(options));
-            ok = snapshot(editor, 800, 650, "-internal-audio") && ok;
+            NSView* editor = chordengine::ui::createEditorViewWithOptions(host, 800, 800, std::move(options));
+            ok = snapshot(editor, 800, 800, "-internal-audio") && ok;
 
             std::vector<float> left(512), right(512);
             float* channels[] = { left.data(), right.data() };
             MidiEventList chord(ChordEngineAudioProcessor::midiEventCapacity);
             chord.add(MidiEvent::noteOn(0, 1, 62, 100));
             processor.processBlock({ channels, 2, 512 }, chord);
-            ok = snapshot(editor, 1280, 1040, "-internal-audio-live") && ok;
+            ok = snapshot(editor, 1280, 1280, "-internal-audio-live") && ok;
             MidiEventList chordOff(ChordEngineAudioProcessor::midiEventCapacity);
             chordOff.add(MidiEvent::noteOff(0, 1, 62));
             processor.processBlock({ channels, 2, 512 }, chordOff);
 
             ok = chordengine::ui::clickEditorControl(editor, "packs-button") && ok;
             chordengine::platform::runMainLoopFor(200);
-            ok = snapshot(editor, 800, 650, "-packs") && ok;
-            ok = snapshot(editor, 640, 520, "-packs") && ok;
-            ok = snapshot(editor, 1280, 1040, "-packs") && ok;
+            ok = snapshot(editor, 800, 800, "-packs") && ok;
+            ok = snapshot(editor, 640, 640, "-packs") && ok;
+            ok = snapshot(editor, 1280, 1280, "-packs") && ok;
             chordengine::ui::detachEditorView(editor);
             fs::remove_all(packState);
         }
