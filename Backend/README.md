@@ -9,6 +9,7 @@
 | --- | --- |
 | `supabase/functions/chordengine-packs/index.ts` | Deno edge function: public catalog + member-only signed downloads |
 | `supabase/migrations/20261018120000_chordengine_preset_packs.sql` | `chordengine_preset_packs` table (RLS, no policies), private `chordengine-packs` bucket, seed rows for the stock and test packs |
+| `supabase/migrations/20261213120000_chordengine_preset_packs_dance_keys.sql` | seed rows for EDM Anthems, Deep House Keys, Future Bass Feels, Retro Nights and Soulful Keys |
 
 The wire contract and the pack format are documented in
 [`Docs/PRESET_PACKS.md`](../Docs/PRESET_PACKS.md). `Tools/LocalPackServer.py`
@@ -52,6 +53,11 @@ redefined here:
    SHA-256):
    - `Resources/Packs/chordengine-stock.json` → `chordengine-packs/chordengine-stock/1.0.0/chordengine-stock.json`
    - `Resources/Packs/chordengine-test-pack.json` → `chordengine-packs/chordengine-test-pack/1.0.0/chordengine-test-pack.json`
+   - `Resources/Packs/chordengine-edm-anthems.json` → `chordengine-packs/chordengine-edm-anthems/1.0.0/chordengine-edm-anthems.json`
+   - `Resources/Packs/chordengine-deep-house-keys.json` → `chordengine-packs/chordengine-deep-house-keys/1.0.0/chordengine-deep-house-keys.json`
+   - `Resources/Packs/chordengine-future-bass-feels.json` → `chordengine-packs/chordengine-future-bass-feels/1.0.0/chordengine-future-bass-feels.json`
+   - `Resources/Packs/chordengine-retro-nights.json` → `chordengine-packs/chordengine-retro-nights/1.0.0/chordengine-retro-nights.json`
+   - `Resources/Packs/chordengine-soulful-keys.json` → `chordengine-packs/chordengine-soulful-keys/1.0.0/chordengine-soulful-keys.json`
 3. Deploy the function: `supabase functions deploy chordengine-packs`.
 4. Smoke test (no token needed):
    `curl "$SUPABASE_URL/functions/v1/chordengine-packs?action=catalog"`
