@@ -16,6 +16,7 @@ constexpr std::uint64_t targetMask = 0x3ull << 12;
 constexpr std::uint64_t octaveMask = 0x7ull << 14;
 constexpr std::uint64_t modeMask = 0x3ull << 17;
 constexpr std::uint64_t velocityMask = 0x7full << 19;
+constexpr std::uint64_t chordSizeMask = 0x3ull << 26;
 
 // Pack the GUI-selected musical values into one lock-free snapshot. Control
 // setters update individual fields atomically; processBlock applies one coherent
@@ -28,7 +29,8 @@ std::uint64_t encodeConfiguration(const chordengine::core::CoreConfiguration& co
         | (static_cast<std::uint64_t>(configuration.transpose.target) << 12)
         | (static_cast<std::uint64_t>(configuration.transpose.octaveSteps + 2) << 14)
         | (static_cast<std::uint64_t>(configuration.velocityMode) << 17)
-        | (static_cast<std::uint64_t>(configuration.fixedVelocity) << 19);
+        | (static_cast<std::uint64_t>(configuration.fixedVelocity) << 19)
+        | (static_cast<std::uint64_t>(configuration.chordSize) << 26);
 }
 
 chordengine::core::CoreConfiguration decodeConfiguration(std::uint64_t bits) noexcept
@@ -42,6 +44,7 @@ chordengine::core::CoreConfiguration decodeConfiguration(std::uint64_t bits) noe
     configuration.transpose.octaveSteps = static_cast<int>((bits & octaveMask) >> 14) - 2;
     configuration.velocityMode = static_cast<VelocityMode>((bits & modeMask) >> 17);
     configuration.fixedVelocity = static_cast<std::uint8_t>((bits & velocityMask) >> 19);
+    configuration.chordSize = static_cast<ChordSize>((bits & chordSizeMask) >> 26);
     return configuration;
 }
 }
@@ -229,7 +232,8 @@ bool ChordEngineAudioProcessor::setConfiguration(
             && configuration.transpose.target != TransposeTarget::highest)
         || (configuration.velocityMode != VelocityMode::dynamic
             && configuration.velocityMode != VelocityMode::maximum
-            && configuration.velocityMode != VelocityMode::fixed))
+            && configuration.velocityMode != VelocityMode::fixed)
+        || static_cast<std::size_t>(configuration.chordSize) >= chordSizeCount)
         return false;
     configurationBits_.store(encodeConfiguration(configuration), std::memory_order_release);
     return true;
@@ -293,6 +297,14 @@ bool ChordEngineAudioProcessor::setFixedVelocity(int velocity) noexcept
     if (velocity < 1 || velocity > 127)
         return false;
     updateConfigurationField(velocityMask, static_cast<std::uint64_t>(velocity) << 19);
+    return true;
+}
+
+bool ChordEngineAudioProcessor::setChordSize(chordengine::core::ChordSize size) noexcept
+{
+    if (static_cast<std::size_t>(size) >= chordengine::core::chordSizeCount)
+        return false;
+    updateConfigurationField(chordSizeMask, static_cast<std::uint64_t>(size) << 26);
     return true;
 }
 
@@ -675,6 +687,31 @@ chordengine::core::NoteSet ChordEngineAudioProcessor::previewChordForTrigger(int
     if (customActive)
         preview.setCustomPreset(&custom);
     return preview.generateChordForTrigger(midiNote).value_or(chordengine::core::NoteSet{});
+}
+
+std::array<std::uint8_t, chordengine::core::ChordPresetSystem::triggerCount>
+ChordEngineAudioProcessor::activeTriggerMap() const noexcept
+{
+    std::array<std::uint8_t, chordengine::core::ChordPresetSystem::triggerCount> map {};
+    while (customPresetAccess_.test_and_set(std::memory_order_acquire))
+        std::this_thread::yield();
+    const bool customActive = pendingCustomPresetActive_;
+    if (customActive)
+        map = pendingCustomPreset_.triggerMap;
+    customPresetAccess_.clear(std::memory_order_release);
+    if (!customActive)
+        if (const auto* preset = chordengine::core::ChordPresetSystem::get(configurationSnapshot().preset))
+            std::copy(preset->triggerMap, preset->triggerMap + map.size(), map.begin());
+    return map;
+}
+
+std::optional<chordengine::core::ResolvedChord> ChordEngineAudioProcessor::resolveChordForTrigger(
+    int midiNote) const noexcept
+{
+    const auto configuration = configurationSnapshot();
+    const auto map = activeTriggerMap();
+    return chordengine::core::ChordPresetSystem::resolve(map.data(), midiNote, configuration.scale,
+                                                         configuration.keyIndex, configuration.chordSize);
 }
 
 void ChordEngineAudioProcessor::syncStateFromAudioThread() noexcept

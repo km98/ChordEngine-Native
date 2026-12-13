@@ -607,6 +607,46 @@ void StatusPill::paint(st::Canvas& context, Rect area)
     st::drawFitted(context, "N/A", area, st::uiFont(std::max(6.0f, 9.0f * scale), true, 0.1f), st::dim, st::centred, 1, 1.0f);
 }
 
+// ================================================================ chord box
+void ChordBox::setView(const ChordBoxView& view)
+{
+    if (view == view_)
+        return;
+    view_ = view;
+    repaint();
+}
+
+void ChordBox::paint(st::Canvas& context, Rect area)
+{
+    const float scale = area.width / designWidth;
+    const Rect box = area.inset(0.5f, 0.5f);
+    const float radius = 6.0f * scale;
+    context.fillRoundedRect(box, radius, view_.lit ? st::accentSoft : st::inset);
+    context.strokeRoundedRect(box, radius, std::max(1.0f, view_.lit ? 1.2f * scale : 1.0f),
+                              view_.lit ? st::accent : st::hairline.brighter(0.1f));
+
+    const float pad = 4.0f * scale;
+    const auto row = [&](float y, float height) { return Rect(area.x + pad, area.y + y * scale, area.width - 2.0f * pad,
+                                                              height * scale); };
+    st::drawFitted(context, view_.numeral, row(7.0f, 12.0f),
+                   st::captionFont(std::max(6.0f, 9.0f * scale), 0.06f),
+                   view_.lit ? st::accent : st::dim, st::centred, 1, 1.0f);
+    if (view_.name.empty())
+    {
+        st::drawFitted(context, "-", row(21.0f, 22.0f), st::displayFont(std::max(8.0f, 19.0f * scale)), st::faint,
+                       st::centred, 1, 1.0f);
+        return;
+    }
+    st::drawFitted(context, view_.name, row(21.0f, 22.0f), st::displayFont(std::max(8.0f, 19.0f * scale)),
+                   view_.lit ? st::accent : st::textBright, st::centred, 1, 0.7f);
+    const auto noteFont = st::uiFont(std::max(6.0f, 9.5f * scale), false, 0.02f);
+    for (std::size_t index = 0; index < view_.notes.size() && index < 5; ++index)
+        st::drawFitted(context, view_.notes[index], row(46.0f + 11.0f * static_cast<float>(index), 11.0f), noteFont,
+                       view_.lit ? st::text : st::muted, st::centred, 1, 1.0f);
+    st::drawFitted(context, view_.keyText, row(102.0f, 10.0f), st::captionFont(std::max(6.0f, 7.5f * scale), 0.1f),
+                   view_.lit ? st::accent : st::faint.brighter(0.2f), st::centred, 1, 1.0f);
+}
+
 // ================================================================= wordmark
 void Wordmark::paint(st::Canvas& context, Rect area)
 {

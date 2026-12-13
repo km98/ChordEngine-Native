@@ -134,6 +134,8 @@ public:
     bool setTransposeOctave(int octaveSteps) noexcept;
     bool setVelocityMode(chordengine::core::VelocityMode mode) noexcept;
     bool setFixedVelocity(int velocity) noexcept;
+    // NOTES: the preset's own chords (default) or 3 / 4 / 5 notes per chord.
+    bool setChordSize(chordengine::core::ChordSize size) noexcept;
     bool armRecorder() noexcept;
     bool cancelRecorder() noexcept;
     bool stopRecorder() noexcept;
@@ -247,6 +249,11 @@ public:
     std::uint32_t activeTriggerCount() const noexcept { return activeTriggerCount_.load(std::memory_order_relaxed); }
     std::uint32_t activeOutputNoteCount() const noexcept { return activeOutputNoteCount_.load(std::memory_order_relaxed); }
     chordengine::core::NoteSet previewChordForTrigger(int midiNote) const noexcept;
+    // The trigger map in use (the pack preset's when one is set, else the
+    // stock preset's) and the chord a trigger resolves to with it (names and
+    // degrees for the editor; message thread).
+    std::array<std::uint8_t, chordengine::core::ChordPresetSystem::triggerCount> activeTriggerMap() const noexcept;
+    std::optional<chordengine::core::ResolvedChord> resolveChordForTrigger(int midiNote) const noexcept;
     // The on-screen keyboard's note range (C2..C7) and the input channel and
     // trigger velocity it uses, so the GUI and its tests share one definition.
     static constexpr int uiPianoChannel = 1;
@@ -254,11 +261,11 @@ public:
     static constexpr int pianoFirstNote = 36;
     static constexpr int pianoLastNote = 96;
     static constexpr int defaultEditorWidth = 800;
-    static constexpr int defaultEditorHeight = 650;
+    static constexpr int defaultEditorHeight = 800;
     static constexpr int minimumEditorWidth = 640;
-    static constexpr int minimumEditorHeight = 520;
+    static constexpr int minimumEditorHeight = 640;
     static constexpr int maximumEditorWidth = 1280;
-    static constexpr int maximumEditorHeight = 1040;
+    static constexpr int maximumEditorHeight = 1280;
 
 private:
     void syncStateFromAudioThread() noexcept;

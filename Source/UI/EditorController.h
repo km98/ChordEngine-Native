@@ -2,7 +2,7 @@
 
 // =====================================================================
 // The ChordEngine editor's platform-neutral core: every control, the layout in
-// the 800 x 650 design space, the page / gate / recorder / packs / account
+// the 800 x 800 design space, the page / gate / recorder / packs / account
 // logic and the programmatic access the tests use. The processor is the
 // source of truth: the editor shows it and calls it; licensing and the trial
 // run in the processor whether or not an editor exists.
@@ -158,6 +158,7 @@ private:
     void updateStateDisplay();
     void updateVelocityEnabled();
     void updateChordReadout();
+    void updateChordBoxes(int heldTrigger);
     void updateRecorderDisplay();
     void updateNavigation();
     void updateInfoDisplay();
@@ -210,6 +211,9 @@ private:
     ComboBox *keySelector_ {}, *scaleSelector_ {}, *presetSelector_ {};
     StepButton *presetPrevious_ {}, *presetNext_ {};
     Label *chordCaption_ {}, *chordName_ {}, *chordNotes_ {};
+    Label *chordBoxesLabel_ {}, *notesLabel_ {};
+    PillButton *notesPreset_ {}, *notesThree_ {}, *notesFour_ {}, *notesFive_ {};
+    std::array<ChordBox*, 7> chordBoxes_ {};
     Label *transposeLabel_ {}, *octaveValue_ {};
     StepButton *octaveDown_ {}, *octaveUp_ {};
     PillButton *transposeWhole_ {}, *transposeLowest_ {}, *transposeHighest_ {};

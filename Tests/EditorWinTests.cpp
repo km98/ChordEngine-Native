@@ -30,6 +30,7 @@
 #include "UI/EditorStyleWin.h"
 #include "UI/EditorWin.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
@@ -37,6 +38,7 @@
 #include <memory>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace
@@ -209,7 +211,7 @@ public:
     }
 };
 
-ui::WinEditor* openEditor(TestHost& host, HWND parent, const fs::path& storage, int width = 800, int height = 650,
+ui::WinEditor* openEditor(TestHost& host, HWND parent, const fs::path& storage, int width = 800, int height = 800,
                           float scale = 1.0f, std::unique_ptr<chordengine::packs::PackStoreTransport> store = nullptr)
 {
     ui::EditorOptions options;
@@ -253,13 +255,13 @@ int main(int argc, char** argv)
     {
         TestHost host(false);
         auto& processor = host.processor();
-        HWND parent = createParent(800, 650);
+        HWND parent = createParent(800, 800);
         auto* editor = openEditor(host, parent, storage);
         check(editor != nullptr, "the editor window is created");
         auto& controller = *ui::winEditorController(editor);
         auto* window = static_cast<HWND>(ui::winEditorWindow(editor));
         check(GetParent(window) == parent, "the editor is a child of the host's window");
-        check(clientSize(window).cx == 800 && clientSize(window).cy == 650, "the window has the requested size");
+        check(clientSize(window).cx == 800 && clientSize(window).cy == 800, "the window has the requested size");
 
         // Piano: a real click through the window procedure is a real note.
         const auto c4 = controller.pianoKeyCentre(60);
@@ -310,6 +312,62 @@ int main(int argc, char** argv)
         clickAt(editor, centreOf(controller, "transpose-whole"));
         check(processor.configurationSnapshot().transpose.target == chordengine::core::TransposeTarget::whole,
               "transpose target whole (clicked)");
+        // NOTES: clicked choices set the processor; the boxes follow.
+        check(controller.selectItem("chord-selector", 5) && controller.selectItem("key-selector", 1)
+                  && controller.selectItem("scale-selector", 1),
+              "setup: Dreamy, C major");
+        controller.timerCallback();
+        check(controller.controlText("chord-boxes-label") == "CHORDS - C MAJOR", "the boxes' caption");
+        {
+            const auto fields = [](const std::string& text)
+            {
+                std::vector<std::string> parts;
+                std::size_t start = 0;
+                for (std::size_t bar = text.find('|'); bar != std::string::npos; bar = text.find('|', start))
+                {
+                    parts.push_back(text.substr(start, bar - start));
+                    start = bar + 1;
+                }
+                parts.push_back(text.substr(start));
+                return parts;
+            };
+            const auto noteCount = [](const std::string& notes)
+            { return notes.empty() ? 0 : 1 + static_cast<int>(std::count(notes.begin(), notes.end(), ' ')); };
+            const struct { const char* id; chordengine::core::ChordSize size; const char* one; const char* seven; int notes; } rows[] = {
+                { "chord-notes-3", chordengine::core::ChordSize::three, "C", "Bdim", 3 },
+                { "chord-notes-4", chordengine::core::ChordSize::four, "Cmaj7", "Bm7b5", 4 },
+                { "chord-notes-5", chordengine::core::ChordSize::five, "Cmaj9", "Bm11b5", 5 },
+            };
+            for (const auto& row : rows)
+            {
+                clickAt(editor, centreOf(controller, row.id));
+                check(processor.configurationSnapshot().chordSize == row.size, std::string(row.id) + " (clicked) sets NOTES");
+                controller.timerCallback();
+                const auto one = fields(controller.controlText("chord-box-1"));
+                const auto seven = fields(controller.controlText("chord-box-7"));
+                check(one.size() == 5 && seven.size() == 5 && one[0] == "I" && one[1] == row.one && seven[1] == row.seven
+                          && noteCount(one[2]) == row.notes && noteCount(seven[2]) == row.notes,
+                      std::string(row.id) + ": boxes read " + controller.controlText("chord-box-1") + " / "
+                          + controller.controlText("chord-box-7"));
+            }
+            runBlock(processor, { MidiEvent::noteOn(0, 1, 60, 100) });
+            controller.timerCallback();
+            int lit = 0;
+            for (int box = 1; box <= 7; ++box)
+            {
+                const auto parts = fields(controller.controlText("chord-box-" + std::to_string(box)));
+                if (parts.size() == 5 && parts[4] == "lit")
+                {
+                    ++lit;
+                    check(parts[3] == "KEY C4" && noteCount(parts[2]) == 5, "the lit box is the played chord");
+                }
+            }
+            check(lit == 1, "exactly one box lights while C4 plays");
+            runBlock(processor, { MidiEvent::noteOff(0, 1, 60) });
+            clickAt(editor, centreOf(controller, "chord-notes-preset"));
+            check(processor.configurationSnapshot().chordSize == chordengine::core::ChordSize::preset,
+                  "PRESET (clicked) restores the preset's chords");
+        }
         check(!controller.setSliderValue("fixed-velocity-slider", 77), "fixed velocity is inactive outside Fixed mode");
         check(controller.selectItem("velocity-mode-selector", 3)
                   && processor.configurationSnapshot().velocityMode == chordengine::core::VelocityMode::fixed,
@@ -385,30 +443,50 @@ int main(int argc, char** argv)
         // Sizes: the host resizes the window; the design scales with the aspect kept.
         for (const int width : { 640, 800, 1280 })
         {
-            const int height = static_cast<int>(std::lround(width * 650.0 / 800.0));
+            const int height = static_cast<int>(std::lround(width * 800.0 / 800.0));
             ui::setWinEditorPixelSize(editor, width, height);
             const auto piano = controller.controlBounds("piano-display");
             check(std::abs(piano.width - 720.0 * width / 800.0) <= 1.0, "piano scales at " + std::to_string(width));
+            std::vector<std::string> ids { "chord-boxes-label", "chord-notes-label", "chord-notes-preset",
+                                           "chord-notes-3", "chord-notes-4", "chord-notes-5" };
+            for (int box = 1; box <= 7; ++box)
+                ids.push_back("chord-box-" + std::to_string(box));
+            const std::vector<std::string> neighbours { "piano-display", "chord-selector", "preset-previous", "preset-next",
+                                                        "key-selector", "scale-selector", "transpose-label",
+                                                        "recorder-action", "follow-host-record" };
+            const auto inside = [&](const ui::Rect& r)
+            { return r.x >= 0.0f && r.y >= 0.0f && r.maxX() <= width + 0.5f && r.maxY() <= height + 0.5f && r.width > 0.0f; };
+            const auto overlap = [](const ui::Rect& a, const ui::Rect& b)
+            { return a.x < b.maxX() && b.x < a.maxX() && a.y < b.maxY() && b.y < a.maxY(); };
+            for (std::size_t a = 0; a < ids.size(); ++a)
+            {
+                const auto r = controller.controlBounds(ids[a]);
+                check(controller.isControlVisible(ids[a]) && inside(r), ids[a] + " inside the editor at " + std::to_string(width));
+                for (std::size_t b = a + 1; b < ids.size(); ++b)
+                    check(!overlap(r, controller.controlBounds(ids[b])), ids[a] + " clear of " + ids[b] + " at " + std::to_string(width));
+                for (const auto& other : neighbours)
+                    check(!overlap(r, controller.controlBounds(other)), ids[a] + " clear of " + other + " at " + std::to_string(width));
+            }
         }
         // DPI: 150 % keeps the layout in points.
         ui::setWinEditorScale(editor, 1.5f);
-        ui::setWinEditorPixelSize(editor, 1200, 975);
-        check(std::abs(controller.controlBounds("piano-display").width - 720.0f) <= 1.0f, "150 %: the design stays 800 x 650 points");
+        ui::setWinEditorPixelSize(editor, 1200, 1200);
+        check(std::abs(controller.controlBounds("piano-display").width - 720.0f) <= 1.0f, "150 %: the design stays 800 x 800 points");
         {
             std::vector<std::uint8_t> pixels;
             int width = 0, height = 0;
-            check(ui::renderWinEditor(editor, 1.5f, pixels, width, height) && width == 1200 && height == 975,
-                  "150 %: renders 1200 x 975 pixels");
+            check(ui::renderWinEditor(editor, 1.5f, pixels, width, height) && width == 1200 && height == 1200,
+                  "150 %: renders 1200 x 1200 pixels");
         }
         ui::setWinEditorScale(editor, 1.0f);
-        ui::setWinEditorPixelSize(editor, 800, 650);
+        ui::setWinEditorPixelSize(editor, 800, 800);
 
         // Offscreen render: the page, the piano and type are really drawn.
         {
             std::vector<std::uint8_t> pixels;
             int width = 0, height = 0;
-            check(ui::renderWinEditor(editor, 1.0f, pixels, width, height) && width == 800 && height == 650, "renders 800 x 650");
-            if (width == 800 && height == 650)
+            check(ui::renderWinEditor(editor, 1.0f, pixels, width, height) && width == 800 && height == 800, "renders 800 x 800");
+            if (width == 800 && height == 800)
             {
                 check(similar(pixelAt(pixels, width, 5, 5), st::page.argb), "the page colour fills the canvas");
                 const auto key = controller.controlBounds("piano-display");
@@ -425,24 +503,40 @@ int main(int argc, char** argv)
             }
         }
 
-        snapshot(editor, 800, 650, "");
-        snapshot(editor, 640, 520, "");
-        snapshot(editor, 1280, 1040, "");
+        snapshot(editor, 800, 800, "");
+        snapshot(editor, 640, 640, "");
+        snapshot(editor, 1280, 1280, "");
         runBlock(processor, { MidiEvent::noteOn(0, 1, 60, 100) });
-        snapshot(editor, 800, 650, "-live");
+        snapshot(editor, 800, 800, "-live");
         runBlock(processor, { MidiEvent::noteOff(0, 1, 60) });
         if (!snapshotDir.empty())
         {
+            for (const auto& [size, suffix] : { std::pair { chordengine::core::ChordSize::three, "-notes3" },
+                                                std::pair { chordengine::core::ChordSize::four, "-notes4" },
+                                                std::pair { chordengine::core::ChordSize::five, "-notes5" } })
+            {
+                processor.setChordSize(size);
+                snapshot(editor, 800, 800, suffix);
+            }
+            snapshot(editor, 640, 640, "-notes5");
+            snapshot(editor, 1280, 1280, "-notes5");
+            runBlock(processor, { MidiEvent::noteOn(0, 1, 62, 100) });
+            snapshot(editor, 800, 800, "-notes5-live");
+            runBlock(processor, { MidiEvent::noteOff(0, 1, 62) });
+            processor.setChordSize(chordengine::core::ChordSize::preset);
+        }
+        if (!snapshotDir.empty())
+        {
             controller.clickControl("info-button");
-            snapshot(editor, 800, 650, "-info");
-            snapshot(editor, 1280, 1040, "-info");
+            snapshot(editor, 800, 800, "-info");
+            snapshot(editor, 1280, 1280, "-info");
             controller.setFieldText("license-key-editor", "PC-7QF2-3MHD-NX4T-9BKR");
-            snapshot(editor, 800, 650, "-info-key");
+            snapshot(editor, 800, 800, "-info-key");
             controller.clickControl("chord-button");
         }
 
         // The expiry gate.
-        ui::setWinEditorPixelSize(editor, 800, 650);
+        ui::setWinEditorPixelSize(editor, 800, 800);
         runBlock(processor, { MidiEvent::noteOn(0, 1, 60, 100) });
         auto& runtime = processor.licensing();
         const auto now = chordengine::platform::currentTimeMillis();
@@ -452,7 +546,7 @@ int main(int argc, char** argv)
         check(controller.isControlVisible("trial-gate-title") && !controller.isControlVisible("piano-display"),
               "an expired trial shows the gate instead of the page");
         check(controller.controlText("trial-gate-title") == "ACCESS EXPIRED", "gate title");
-        snapshot(editor, 800, 650, "-gate");
+        snapshot(editor, 800, 800, "-gate");
 
         // The editor is destroyed before the host window (the usual order).
         ui::destroyWinEditor(editor);
@@ -474,8 +568,8 @@ int main(int argc, char** argv)
         auto& processor = host.processor();
         processor.setInternalAudioEnabled(true);
         processor.setInternalSound(ChordEngineAudioProcessor::InternalSound::piano);
-        HWND parent = createParent(800, 650);
-        auto* editor = openEditor(host, parent, packState, 800, 650, 1.0f, std::make_unique<SnapshotStoreTransport>());
+        HWND parent = createParent(800, 800);
+        auto* editor = openEditor(host, parent, packState, 800, 800, 1.0f, std::make_unique<SnapshotStoreTransport>());
         auto& controller = *ui::winEditorController(editor);
         controller.timerCallback();
         check(controller.isControlVisible("internal-audio-toggle") && !controller.isControlVisible("internal-audio-status"),
@@ -484,7 +578,7 @@ int main(int argc, char** argv)
         clickAt(editor, centreOf(controller, "internal-audio-toggle"));
         check(processor.internalAudioEnabled() != before, "the internal audio switch (clicked) toggles");
         clickAt(editor, centreOf(controller, "internal-audio-toggle"));
-        snapshot(editor, 800, 650, "-internal-audio");
+        snapshot(editor, 800, 800, "-internal-audio");
 
         clickAt(editor, centreOf(controller, "packs-button"));
         pump(300);
@@ -497,9 +591,9 @@ int main(int argc, char** argv)
         POINT screen { static_cast<LONG>(centreOf(controller, "packs-list").x), static_cast<LONG>(centreOf(controller, "packs-list").y) };
         ClientToScreen(window, &screen);
         SendMessageW(window, WM_MOUSEWHEEL, MAKEWPARAM(0, static_cast<WORD>(-WHEEL_DELTA)), MAKELPARAM(screen.x, screen.y));
-        snapshot(editor, 800, 650, "-packs");
-        snapshot(editor, 640, 520, "-packs");
-        snapshot(editor, 1280, 1040, "-packs");
+        snapshot(editor, 800, 800, "-packs");
+        snapshot(editor, 640, 640, "-packs");
+        snapshot(editor, 1280, 1280, "-packs");
 
         // The host destroys its window first, then removes the editor.
         DestroyWindow(parent);
@@ -512,7 +606,7 @@ int main(int argc, char** argv)
     // ---- lifecycle: open / close repeatedly, detach before destroy --------------------
     {
         TestHost host(false);
-        HWND parent = createParent(800, 650);
+        HWND parent = createParent(800, 800);
         for (int round = 0; round < 3; ++round)
         {
             auto* editor = openEditor(host, parent, storage);

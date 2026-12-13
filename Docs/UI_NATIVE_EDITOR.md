@@ -97,6 +97,38 @@ Remaining differences, all small:
 - `-info-activation`: 0.5.1 captured ACTIVATE in its momentary pressed fill
   (a side effect of its click simulation); the AppKit render shows it at rest.
 
+## NOTES and chord boxes (0.6.0, branch `chord-notes-choice`)
+
+Owner request 2026-12-13: choose how many notes a chord has, and see each
+chord in a box, as VYRE's Chord page does (kept in ChordEngine's own type and
+colours).
+
+- **NOTES** (`chord-notes-preset`, `chord-notes-3/4/5`, the transpose-style
+  text pills with an accent underline): PRESET (default) plays every key's
+  chord as its preset maps it, exactly as 0.5.x; 3 / 4 / 5 NOTES play the
+  triad, seventh or ninth chord of the key's scale degree on every key
+  (`ChordPresetSystem::stackedChord`). The default is PRESET because the
+  presets mix 3-, 4- and 5-note chords from key to key, so no single size
+  keeps old projects sounding the same. A five-note chord takes the major
+  ninth, or the minor ninth on a dominant seventh (7b9); otherwise the perfect
+  eleventh over a minor third (m11, m11b5); otherwise the root an octave up
+  (dim7 in harmonic minor).
+- **State**: attribute `chordNotes` = `3` / `4` / `5`, written only when not
+  PRESET, so a default state is byte-identical to 0.5.x and 0.5.x ignores it.
+  Absent = PRESET (old states). Format version stays 1.
+- **Chord boxes** (`chord-box-1..7`): degree (Roman numeral cased by the
+  scale's triad), the chord's name (`Core/ChordNames.cpp`), its notes from the
+  highest down and the key that plays it (`displayTriggerForDegree`: the first
+  key mapped to the degree from C4 up, white keys first). The box of the chord
+  being played lights up and shows that key's chord; the piano still shows the
+  playing notes. No Up/Dn/Rst: ChordEngine has one chord per trigger key (73
+  keys, several per degree), not one editable chord per degree as VYRE has.
+- **Size**: the rows add 150 points above the piano; the design is 800 x 800
+  (was 800 x 650) and scales from 640 x 640 to 1280 x 1280.
+- Tests: `Tests/ChordSizeTests.cpp`, case I of `Tests/StateTests.cpp`, the
+  NOTES and layout checks in `Tests/EditorTests.mm` / `Tests/EditorWinTests.cpp`;
+  snapshots `*-notes3/4/5*.png`.
+
 ## Open items
 
 - Editor tests do not click SIGN IN: the processor's licensing runtime always

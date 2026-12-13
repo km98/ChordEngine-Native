@@ -1,5 +1,6 @@
 #include "ChordPresetSystem.h"
 
+#include <algorithm>
 #include <array>
 
 namespace chordengine::core
@@ -59,12 +60,77 @@ std::optional<std::uint8_t> ChordPresetSystem::triggerCode(ChordPresetId preset,
 }
 
 std::optional<ResolvedChord> ChordPresetSystem::resolve(ChordPresetId preset, int midiNote,
-                                                         ScaleId scaleId, int keyIndex) noexcept
+                                                         ScaleId scaleId, int keyIndex,
+                                                         ChordSize size) noexcept
 {
     const auto* presetDefinition = get(preset);
     if (presetDefinition == nullptr)
         return std::nullopt;
-    return resolve(presetDefinition->triggerMap, midiNote, scaleId, keyIndex);
+    return resolve(presetDefinition->triggerMap, midiNote, scaleId, keyIndex, size);
+}
+
+std::optional<ResolvedChord> ChordPresetSystem::stackedChord(ScaleId scaleId, int keyIndex, int degree,
+                                                             int noteCount) noexcept
+{
+    const auto* scale = ScaleSystem::find(scaleId);
+    if (scale == nullptr || !ScaleSystem::keyOffset(keyIndex) || degree < 1 || degree > 7
+        || noteCount < 3 || noteCount > 5)
+        return std::nullopt;
+    const auto& offsets = scale->semitoneOffsetsFromRoot;
+    const int base = static_cast<int>(offsets[static_cast<std::size_t>(degree - 1)]);
+    // Interval of the chord tone `stack` thirds above the degree's root.
+    const auto interval = [&](int stack) noexcept
+    {
+        const int step = degree - 1 + 2 * stack;
+        return static_cast<int>(offsets[static_cast<std::size_t>(step % 7)]) + 12 * (step / 7) - base;
+    };
+
+    ResolvedChord result;
+    result.scaleDegree = static_cast<std::uint8_t>(degree);
+    result.rootMidiNote = 48 + keyIndex + base;
+    for (int stack = 0; stack < std::min(noteCount, 4); ++stack)
+        result.intervals[result.intervalCount++] = static_cast<std::uint8_t>(interval(stack));
+    if (noteCount == 5)
+    {
+        const int third = result.intervals[1];
+        const int seventh = result.intervals[3];
+        const int ninth = interval(4);
+        const int eleventh = interval(5);
+        int fifthNote = 12;
+        if (ninth == 14 || (third == 4 && seventh == 10))
+            fifthNote = ninth;
+        else if (eleventh == 17 && third == 3)
+            fifthNote = eleventh;
+        result.intervals[result.intervalCount++] = static_cast<std::uint8_t>(fifthNote);
+    }
+    return result;
+}
+
+int ChordPresetSystem::displayTriggerForDegree(const std::uint8_t* triggerMap, int degree) noexcept
+{
+    if (triggerMap == nullptr || degree < 1 || degree > 7)
+        return -1;
+    const auto degreeOf = [triggerMap](int note)
+    {
+        return static_cast<int>(triggerMap[static_cast<std::size_t>(note - triggerLow)] % 7) + 1;
+    };
+    const auto isWhite = [](int note)
+    {
+        const int pitchClass = note % 12;
+        return pitchClass == 0 || pitchClass == 2 || pitchClass == 4 || pitchClass == 5
+            || pitchClass == 7 || pitchClass == 9 || pitchClass == 11;
+    };
+    // C4 first, then the octaves around it, nearest first.
+    constexpr std::array<int, 6> octaveStarts {{ 60, 48, 72, 36, 84, 24 }};
+    for (const int start : octaveStarts)
+        for (const bool white : { true, false })
+            for (int note = start; note < start + 12; ++note)
+                if (note >= triggerLow && note <= triggerHigh && isWhite(note) == white
+                    && degreeOf(note) == degree)
+                    return note;
+    if (degreeOf(triggerHigh) == degree)
+        return triggerHigh;
+    return -1;
 }
 
 bool CustomChordPreset::valid() const noexcept
@@ -76,7 +142,8 @@ bool CustomChordPreset::valid() const noexcept
 }
 
 std::optional<ResolvedChord> ChordPresetSystem::resolve(const std::uint8_t* triggerMap, int midiNote,
-                                                         ScaleId scaleId, int keyIndex) noexcept
+                                                         ScaleId scaleId, int keyIndex,
+                                                         ChordSize size) noexcept
 {
     const auto* scale = ScaleSystem::find(scaleId);
     if (triggerMap == nullptr || midiNote < triggerLow || midiNote > triggerHigh
@@ -85,6 +152,9 @@ std::optional<ResolvedChord> ChordPresetSystem::resolve(const std::uint8_t* trig
     const auto code = std::optional<std::uint8_t>(triggerMap[static_cast<std::size_t>(midiNote - triggerLow)]);
 
     const int degree = static_cast<int>(*code % 7) + 1;
+    if (size != ChordSize::preset)
+        return stackedChord(scaleId, keyIndex, degree,
+                            size == ChordSize::three ? 3 : size == ChordSize::four ? 4 : 5);
     const auto templateIndex = static_cast<std::size_t>(*code / 7);
     const auto* chord = chordTemplate(templateIndex);
     if (chord == nullptr || chord->toneCount == 0)

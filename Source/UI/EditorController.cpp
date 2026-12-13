@@ -1,14 +1,17 @@
 // The ChordEngine editor's platform-neutral core (see EditorController.h):
-// the 0.5.0 redesign, laid out in the 800 x 650 design space and scaled with
-// the window (640 x 520 .. 1280 x 1040).
+// the 0.5.0 redesign, laid out in the 800 x 800 design space (0.6.0: the
+// NOTES row and chord boxes added 150 points above the piano) and scaled with
+// the window (640 x 640 .. 1280 x 1280).
 #include "EditorController.h"
 
+#include "Core/ChordNames.h"
 #include "Core/ChordPresetSystem.h"
 #include "Core/ScaleSystem.h"
 #include "Licensing/LicensingBoundary.h"
 #include "Packs/PackLibrary.h"
 #include "Packs/PackStoreClient.h"
 #include "Platform/Platform.h"
+#include "Platform/Text.h"
 #include "PluginProcessor.h"
 #include "Updates/UpdateService.h"
 #include "Updates/UpdateTransport.h"
@@ -21,6 +24,7 @@
 #include <fstream>
 #include <map>
 #include <optional>
+#include <tuple>
 
 namespace chordengine::ui
 {
@@ -28,15 +32,11 @@ namespace
 {
 namespace st = style;
 using chordengine::core::ChordPresetSystem;
+// 0.6.0: the height of the NOTES row and chord boxes above the piano.
+constexpr int chordRowsHeight = 150;
 using chordengine::core::ScaleSystem;
 
 // ------------------------------------------------------------------ helpers
-std::string pitchClassName(int pitchClass)
-{
-    static const char* const names[] { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
-    return names[((pitchClass % 12) + 12) % 12];
-}
-
 std::string noteListText(const chordengine::core::NoteSet& notes)
 {
     std::string result;
@@ -45,77 +45,11 @@ std::string noteListText(const chordengine::core::NoteSet& notes)
     return result;
 }
 
-// Display-only mirror of the reference chord-name table: it classifies the
-// interval set the Core already resolved.
-std::string chordSuffix(const chordengine::core::ResolvedChord& chord)
-{
-    bool minorThird = false, majorThird = false, diminishedFifth = false, augmentedFifth = false;
-    bool sus4 = false, sus2 = false, flatSeventh = false, majorSeventh = false;
-    bool ninth = false, eleventh = false, thirteenth = false, sixth = false;
-    for (std::size_t index = 0; index < chord.intervalCount; ++index)
-    {
-        const int interval = chord.intervals[index];
-        const int pitchClass = interval % 12;
-        minorThird |= pitchClass == 3;
-        majorThird |= pitchClass == 4;
-        diminishedFifth |= pitchClass == 6;
-        augmentedFifth |= pitchClass == 8;
-        sus4 |= pitchClass == 5;
-        sus2 |= pitchClass == 2;
-        flatSeventh |= interval == 10;
-        majorSeventh |= interval == 11;
-        ninth |= interval == 14;
-        eleventh |= interval == 17;
-        thirteenth |= interval == 21;
-    }
-    if (!flatSeventh && !majorSeventh)
-        for (std::size_t index = 0; index < chord.intervalCount; ++index)
-            sixth |= chord.intervals[index] % 12 == 9;
-
-    if (majorThird)
-    {
-        if (augmentedFifth)
-            return std::string(majorSeventh ? "maj7" : (flatSeventh ? "7" : "")) + "#5";
-        if (thirteenth) return majorSeventh ? "maj13" : (flatSeventh ? "13" : "add13");
-        if (eleventh) return majorSeventh ? "maj7#11" : (flatSeventh ? "7#11" : "add#11");
-        if (ninth) return majorSeventh ? "maj9" : (flatSeventh ? "9" : "add9");
-        if (majorSeventh) return "maj7";
-        if (flatSeventh) return "7";
-        if (sixth) return "6";
-        return {};
-    }
-    if (minorThird)
-    {
-        if (diminishedFifth) return flatSeventh ? "m7b5" : "dim";
-        if (thirteenth) return majorSeventh ? "mMaj13" : (flatSeventh ? "m13" : "madd13");
-        if (ninth) return majorSeventh ? "mMaj9" : (flatSeventh ? "m9" : "madd9");
-        if (eleventh) return majorSeventh ? "mMaj11" : (flatSeventh ? "m11" : "madd11");
-        if (majorSeventh) return "mMaj7";
-        if (flatSeventh) return "m7";
-        if (sixth) return "m6";
-        return "m";
-    }
-    if (sus4) return majorSeventh ? "maj7sus4" : (flatSeventh ? "7sus4" : "sus4");
-    if (sus2) return majorSeventh ? "maj7sus2" : (flatSeventh ? "7sus2" : "sus2");
-    if (diminishedFifth) return "dim";
-    if (augmentedFifth) return "aug";
-    return "5";
-}
-
 bool sameConfiguration(const chordengine::core::CoreConfiguration& a, const chordengine::core::CoreConfiguration& b)
 {
     return a.keyIndex == b.keyIndex && a.scale == b.scale && a.preset == b.preset && a.velocityMode == b.velocityMode
         && a.fixedVelocity == b.fixedVelocity && a.transpose.target == b.transpose.target
-        && a.transpose.octaveSteps == b.transpose.octaveSteps;
-}
-
-std::string chordSymbolFor(int triggerNote, const chordengine::core::CoreConfiguration& configuration)
-{
-    const auto resolved = ChordPresetSystem::resolve(configuration.preset, triggerNote, configuration.scale,
-                                                     configuration.keyIndex);
-    if (!resolved || resolved->intervalCount == 0)
-        return "No Chord";
-    return pitchClassName(resolved->rootMidiNote) + chordSuffix(*resolved);
+        && a.transpose.octaveSteps == b.transpose.octaveSteps && a.chordSize == b.chordSize;
 }
 
 chordengine::core::CustomChordPreset toCustomPreset(const chordengine::packs::PackPreset& preset)
@@ -320,6 +254,36 @@ EditorController::EditorController(EditorHost& host, EditorRoot& root, EditorOpt
     presetPrevious_->onClick = [this] { stepPreset(-1); };
     presetNext_->onClick = [this] { stepPreset(1); };
     presetCounter_ = label("preset-counter", "", st::dim, st::centredRight);
+
+    chordBoxesLabel_ = label("chord-boxes-label", "CHORDS", st::dim);
+    notesLabel_ = label("chord-notes-label", "NOTES", st::dim, st::centredRight);
+    {
+        using chordengine::core::ChordSize;
+        const std::array<std::tuple<PillButton**, const char*, const char*, ChordSize>, 4> sizes { {
+            { &notesPreset_, "chord-notes-preset", "PRESET", ChordSize::preset },
+            { &notesThree_, "chord-notes-3", "3 NOTES", ChordSize::three },
+            { &notesFour_, "chord-notes-4", "4 NOTES", ChordSize::four },
+            { &notesFive_, "chord-notes-5", "5 NOTES", ChordSize::five } } };
+        for (const auto& [slot, id, text, size] : sizes)
+        {
+            *slot = pill(id, text, 4.0f, 24.0f, 9.0f);
+            (*slot)->onClick = [this, size = size]
+            {
+                processor().setChordSize(size);
+                updateStateDisplay();
+            };
+        }
+        notesPreset_->setTooltip("Each key plays its chord as the chord preset maps it: triads, sevenths, ninths "
+                                 "and sus chords mixed");
+        notesThree_->setTooltip("Every key plays the triad of its scale degree (3 notes)");
+        notesFour_->setTooltip("Every key plays the seventh chord of its scale degree (4 notes)");
+        notesFive_->setTooltip("Every key plays the ninth chord of its scale degree (5 notes)");
+    }
+    for (std::size_t index = 0; index < chordBoxes_.size(); ++index)
+    {
+        chordBoxes_[index] = make<ChordBox>("chord-box-" + std::to_string(index + 1));
+        chordBoxes_[index]->setTooltip("The chord of this scale degree and the key that plays it");
+    }
 
     chordCaption_ = label("chord-caption", "", st::dim);
     chordName_ = label("chord-name", "", st::text);
@@ -564,6 +528,7 @@ EditorController::EditorController(EditorHost& host, EditorRoot& root, EditorOpt
     textSpecs_ = {
         { keyLabel_, caption, true, kerning, Role::caption }, { scaleLabel_, caption, true, kerning, Role::caption },
         { presetLabel_, caption, true, kerning, Role::caption }, { presetCounter_, caption, true, kerning, Role::caption },
+        { chordBoxesLabel_, caption, true, kerning, Role::caption }, { notesLabel_, caption, true, kerning, Role::caption },
         { chordCaption_, caption, true, kerning, Role::caption }, { chordName_, 54.0f, false, -0.01f, Role::display },
         { chordNotes_, 11.5f, false }, { transposeLabel_, caption, true, kerning, Role::caption },
         { octaveValue_, 12.0f, true, 0.04f }, { velocityModeLabel_, caption, true, kerning, Role::caption },
@@ -805,7 +770,7 @@ void EditorController::layout()
     packsRefresh_->setBounds(design(660, 84, 100, 28));
     packsSignIn_->setBounds(design(552, 84, 100, 28));
     packsStatus_->setBounds(design(400, 118, 360, 18));
-    packsViewport_->setFrame(design(40, 158, 720, 420));
+    packsViewport_->setFrame(design(40, 158, 720, 570));
     packList_->setScale(scale_);
 
     chordCaption_->setBounds(design(40, 86, 440, 12));
@@ -832,25 +797,37 @@ void EditorController::layout()
     scaleLabel_->setBounds(design(552, 236, 208, 12));
     scaleSelector_->setBounds(design(552, 252, 208, 32));
 
-    piano_->setBounds(design(40, 302, 720, 180));
+    // 0.6.0: the NOTES row and the seven chord boxes; everything below moved
+    // down by chordRowsHeight (150).
+    chordBoxesLabel_->setBounds(design(40, 302, 300, 12));
+    notesLabel_->setBounds(design(452, 302, 64, 12));
+    notesPreset_->setBounds(design(524, 296, 56, 22));
+    notesThree_->setBounds(design(584, 296, 56, 22));
+    notesFour_->setBounds(design(644, 296, 56, 22));
+    notesFive_->setBounds(design(704, 296, 56, 22));
+    for (std::size_t index = 0; index < chordBoxes_.size(); ++index)
+        chordBoxes_[index]->setBounds(design(40 + static_cast<int>(index) * 104, 324, 96, 116));
 
-    transposeLabel_->setBounds(design(40, 508, 160, 12));
-    octaveDown_->setBounds(design(40, 526, 28, 28));
-    octaveValue_->setBounds(design(72, 526, 52, 28));
-    octaveUp_->setBounds(design(128, 526, 28, 28));
-    transposeWhole_->setBounds(design(170, 526, 58, 28));
-    transposeLowest_->setBounds(design(230, 526, 58, 28));
-    transposeHighest_->setBounds(design(290, 526, 60, 28));
-    velocityModeLabel_->setBounds(design(376, 508, 104, 12));
-    velocityModeSelector_->setBounds(design(376, 524, 100, 30));
-    fixedVelocityLabel_->setBounds(design(492, 508, 124, 12));
-    fixedVelocitySlider_->setBounds(design(488, 526, 96, 28));
-    fixedVelocityValue_->setBounds(design(586, 526, 30, 28));
-    internalAudioLabel_->setBounds(design(644, 508, 116, 12));
-    internalAudioPill_->setBounds(design(644, 526, 40, 28));
-    internalAudioSubLabel_->setBounds(design(692, 524, 68, 32));
-    internalAudioToggle_->setBounds(design(644, 526, 40, 28));
-    internalSoundSelector_->setBounds(design(692, 524, 68, 32));
+    constexpr int y = chordRowsHeight;
+    piano_->setBounds(design(40, 302 + y, 720, 180));
+
+    transposeLabel_->setBounds(design(40, 508 + y, 160, 12));
+    octaveDown_->setBounds(design(40, 526 + y, 28, 28));
+    octaveValue_->setBounds(design(72, 526 + y, 52, 28));
+    octaveUp_->setBounds(design(128, 526 + y, 28, 28));
+    transposeWhole_->setBounds(design(170, 526 + y, 58, 28));
+    transposeLowest_->setBounds(design(230, 526 + y, 58, 28));
+    transposeHighest_->setBounds(design(290, 526 + y, 60, 28));
+    velocityModeLabel_->setBounds(design(376, 508 + y, 104, 12));
+    velocityModeSelector_->setBounds(design(376, 524 + y, 100, 30));
+    fixedVelocityLabel_->setBounds(design(492, 508 + y, 124, 12));
+    fixedVelocitySlider_->setBounds(design(488, 526 + y, 96, 28));
+    fixedVelocityValue_->setBounds(design(586, 526 + y, 30, 28));
+    internalAudioLabel_->setBounds(design(644, 508 + y, 116, 12));
+    internalAudioPill_->setBounds(design(644, 526 + y, 40, 28));
+    internalAudioSubLabel_->setBounds(design(692, 524 + y, 68, 32));
+    internalAudioToggle_->setBounds(design(644, 526 + y, 40, 28));
+    internalSoundSelector_->setBounds(design(692, 524 + y, 68, 32));
 
     infoTitle_->setBounds(design(40, 78, 360, 40));
     infoVersion_->setBounds(design(40, 118, 360, 16));
@@ -875,12 +852,14 @@ void EditorController::layout()
     helpTitle_->setBounds(design(40, 547, 136, 12));
     helpCopy_->setBounds(design(192, 543, 380, 20));
     helpButton_->setBounds(design(580, 539, 180, 28));
-    footer_->setBounds(design(600, 604, 160, 16));
+    footer_->setBounds(design(600, 604 + chordRowsHeight, 160, 16));
 
-    gateTitle_->setBounds(design(200, 248, 400, 24));
-    gateBody_->setBounds(design(200, 296, 400, 60));
-    gateStudio_->setBounds(design(290, 372, 220, 30));
-    gateSignIn_->setBounds(design(290, 410, 220, 30));
+    // The trial gate stays centred on the taller page.
+    constexpr int gate = chordRowsHeight / 2;
+    gateTitle_->setBounds(design(200, 248 + gate, 400, 24));
+    gateBody_->setBounds(design(200, 296 + gate, 400, 60));
+    gateStudio_->setBounds(design(290, 372 + gate, 220, 30));
+    gateSignIn_->setBounds(design(290, 410 + gate, 220, 30));
 
     const Size size = root_->size();
     const float gripSize = std::round(14.0f * scale_);
@@ -920,9 +899,9 @@ void EditorController::paint(st::Canvas& context, Rect bounds)
         else
         {
             hairline(design(568, 86, 1, 120));
-            hairline(design(40, 494, 720, 1));
-            hairline(design(360, 512, 1, 40));
-            hairline(design(628, 512, 1, 40));
+            hairline(design(40, 494 + chordRowsHeight, 720, 1));
+            hairline(design(360, 512 + chordRowsHeight, 1, 40));
+            hairline(design(628, 512 + chordRowsHeight, 1, 40));
             const auto target = displayedConfiguration_.transpose.target;
             const auto* active = target == chordengine::core::TransposeTarget::lowest ? transposeLowest_
                 : target == chordengine::core::TransposeTarget::highest ? transposeHighest_ : transposeWhole_;
@@ -931,6 +910,14 @@ void EditorController::paint(st::Canvas& context, Rect bounds)
                                   underline.width - 16.0f * scale_, std::max(1.0f, 1.5f * scale_)),
                          st::accent);
             context.fillRoundedRect(octaveValue_->bounds(), 4.0f * scale_, st::inset);
+            const auto size = displayedConfiguration_.chordSize;
+            const auto* activeSize = size == chordengine::core::ChordSize::three ? notesThree_
+                : size == chordengine::core::ChordSize::four ? notesFour_
+                : size == chordengine::core::ChordSize::five ? notesFive_ : notesPreset_;
+            const Rect sizeLine = activeSize->bounds();
+            context.fillRect(Rect(sizeLine.x + 8.0f * scale_, sizeLine.maxY() - 2.0f * scale_,
+                                  sizeLine.width - 16.0f * scale_, std::max(1.0f, 1.5f * scale_)),
+                         st::accent);
         }
     }
 
@@ -938,7 +925,7 @@ void EditorController::paint(st::Canvas& context, Rect bounds)
         if (const float aspect = st::musicProdMarkAspect(); aspect > 0.0f)
         {
             // The Music-Prod mark at its own aspect ratio, quiet ivory, no slab.
-            const Rect slot = design(40, 600, 72, 24);
+            const Rect slot = design(40, 600 + chordRowsHeight, 72, 24);
             float w = slot.width;
             float h = w / aspect;
             if (h > slot.height)
@@ -956,7 +943,7 @@ void EditorController::paint(st::Canvas& context, Rect bounds)
         cover.y += headerHeight;
         cover.height -= headerHeight;
         context.fillRect(cover, st::page);
-        Rect rule = design(380, 282, 40, 2);
+        Rect rule = design(380, 282 + chordRowsHeight / 2, 40, 2);
         rule.height = std::max(1.0f, 1.5f * scale_);
         context.fillRect(rule, st::terracotta);
     }
@@ -988,6 +975,15 @@ void EditorController::updateStateDisplay()
     else if (packPreset.has_value())
         presetSelector_->setText(packPreset->presetName);
     velocityModeSelector_->setSelectedId(static_cast<int>(configuration.velocityMode) + 1);
+
+    const auto size = configuration.chordSize;
+    notesPreset_->setPalette(st::transparent, size == chordengine::core::ChordSize::preset ? st::textBright : st::dim);
+    notesThree_->setPalette(st::transparent, size == chordengine::core::ChordSize::three ? st::textBright : st::dim);
+    notesFour_->setPalette(st::transparent, size == chordengine::core::ChordSize::four ? st::textBright : st::dim);
+    notesFive_->setPalette(st::transparent, size == chordengine::core::ChordSize::five ? st::textBright : st::dim);
+    if (const auto* scale = ScaleSystem::find(configuration.scale))
+        chordBoxesLabel_->setText("CHORDS - " + std::string(ScaleSystem::keyName(configuration.keyIndex)) + " "
+                                  + chordengine::text::toUpper(scale->name));
 
     const auto target = configuration.transpose.target;
     transposeWhole_->setPalette(st::transparent, target == chordengine::core::TransposeTarget::whole ? st::textBright : st::dim);
@@ -1036,6 +1032,11 @@ void EditorController::updateChordReadout()
     if (ScaleSystem::find(configuration.scale) == nullptr
         || ChordPresetSystem::findByIndex(static_cast<int>(configuration.preset)) == nullptr)
         return;
+    const auto symbolFor = [&proc](int trigger)
+    {
+        const auto resolved = proc.resolveChordForTrigger(trigger);
+        return resolved ? chordengine::core::chordSymbol(*resolved) : std::string("No Chord");
+    };
     int trigger = -1;
     for (int note = ChordPresetSystem::triggerLow; note <= ChordPresetSystem::triggerHigh; ++note)
         if (proc.isAnyTriggerNoteDown(static_cast<std::uint8_t>(note)) || proc.isAnyTriggerNoteActive(static_cast<std::uint8_t>(note)))
@@ -1053,19 +1054,52 @@ void EditorController::updateChordReadout()
             notes = noteListText(proc.previewChordForTrigger(trigger));
         chordCaption_->setText("PLAYING - TRIGGER " + noteName(trigger));
         chordCaption_->setColour(st::accent);
-        chordName_->setText(chordSymbolFor(trigger, configuration));
+        chordName_->setText(symbolFor(trigger));
         chordName_->setColour(st::accent);
         chordNotes_->setText(notes);
         chordNotes_->setLive(true);
     }
     else
     {
-        chordName_->setText(chordSymbolFor(60, configuration));
+        chordName_->setText(symbolFor(60));
         chordName_->setColour(st::textBright);
         chordCaption_->setText("PREVIEW - TRIGGER C4");
         chordCaption_->setColour(st::dim);
         chordNotes_->setText(noteListText(proc.previewChordForTrigger(60)));
         chordNotes_->setLive(false);
+    }
+    updateChordBoxes(trigger);
+}
+
+void EditorController::updateChordBoxes(int heldTrigger)
+{
+    if (!attached())
+        return;
+    auto& proc = processor();
+    const auto configuration = proc.configurationSnapshot();
+    const auto map = proc.activeTriggerMap();
+    int litDegree = 0;
+    if (heldTrigger >= 0)
+        if (const auto held = proc.resolveChordForTrigger(heldTrigger))
+            litDegree = held->scaleDegree;
+    for (int degree = 1; degree <= static_cast<int>(chordBoxes_.size()); ++degree)
+    {
+        ChordBoxView view;
+        view.numeral = chordengine::core::romanNumeral(configuration.scale, degree);
+        view.lit = degree == litDegree;
+        // The lit box shows the chord being played; the others the chord of
+        // the key the editor shows for their degree.
+        const int trigger = view.lit ? heldTrigger : ChordPresetSystem::displayTriggerForDegree(map.data(), degree);
+        if (trigger >= 0)
+            if (const auto resolved = proc.resolveChordForTrigger(trigger))
+            {
+                view.name = chordengine::core::chordSymbol(*resolved);
+                const auto notes = proc.previewChordForTrigger(trigger);
+                for (std::size_t index = notes.size; index > 0; --index)
+                    view.notes.push_back(noteName(notes.notes[index - 1]));
+                view.keyText = "KEY " + noteName(trigger);
+            }
+        chordBoxes_[static_cast<std::size_t>(degree - 1)]->setView(view);
     }
 }
 
@@ -1238,8 +1272,11 @@ void EditorController::setSelectedPage(Page selected)
              octaveDown_, octaveUp_, transposeWhole_, transposeLowest_, transposeHighest_, velocityModeLabel_,
              velocityModeSelector_, fixedVelocityLabel_, fixedVelocitySlider_, fixedVelocityValue_, piano_,
              recorderStatus_, recorderCount_, recorderAction_, recorderTakes_[0], recorderTakes_[1], recorderTakes_[2],
-             recordQuantizeSelector_, followHostRecord_ })
+             recordQuantizeSelector_, followHostRecord_, chordBoxesLabel_, notesLabel_, notesPreset_, notesThree_,
+             notesFour_, notesFive_ })
         widget->setVisible(showChord && !gate);
+    for (auto* box : chordBoxes_)
+        box->setVisible(showChord && !gate);
     if (!showChord || gate)
         piano_->releaseHeldNote();
 
@@ -1629,6 +1666,15 @@ std::string EditorController::controlText(const std::string& identifier) const
         return combo->displayedText();
     if (auto* field = dynamic_cast<LicenseKeyField*>(widget))
         return field->text();
+    if (auto* box = dynamic_cast<ChordBox*>(widget))
+    {
+        // "numeral|name|notes, highest first|key|lit" (tests, snapshot tool).
+        const auto& view = box->view();
+        std::string notes;
+        for (const auto& note : view.notes)
+            notes += (notes.empty() ? "" : " ") + note;
+        return view.numeral + "|" + view.name + "|" + notes + "|" + view.keyText + "|" + (view.lit ? "lit" : "");
+    }
     return {};
 }
 

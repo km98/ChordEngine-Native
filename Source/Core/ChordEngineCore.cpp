@@ -65,7 +65,8 @@ bool ChordEngineCore::setConfiguration(const CoreConfiguration& configuration) n
         || !ScaleSystem::keyOffset(configuration.keyIndex)
         || configuration.fixedVelocity < 1 || configuration.fixedVelocity > 127
         || configuration.transpose.octaveSteps < TransposeEngine::minimumOctaveSteps
-        || configuration.transpose.octaveSteps > TransposeEngine::maximumOctaveSteps)
+        || configuration.transpose.octaveSteps > TransposeEngine::maximumOctaveSteps
+        || static_cast<std::size_t>(configuration.chordSize) >= chordSizeCount)
         return false;
     configuration_ = configuration;
     return true;
@@ -92,9 +93,11 @@ bool ChordEngineCore::buildNotes(int triggerNote, NoteSet& notes) const noexcept
         return false;
     const auto resolved = customPresetActive_
         ? ChordPresetSystem::resolve(customPreset_.triggerMap.data(), triggerNote,
-                                     configuration_.scale, configuration_.keyIndex)
+                                     configuration_.scale, configuration_.keyIndex,
+                                     configuration_.chordSize)
         : ChordPresetSystem::resolve(configuration_.preset, triggerNote,
-                                     configuration_.scale, configuration_.keyIndex);
+                                     configuration_.scale, configuration_.keyIndex,
+                                     configuration_.chordSize);
     if (!resolved)
         return false;
     const auto voicingStyle = customPresetActive_ ? customPreset_.voicingStyle : builtIn->voicingStyle;
