@@ -68,6 +68,7 @@ chordengine_test(ChordEngineLicensingRouteSwitchTests SOURCES LicensingRouteSwit
 chordengine_test(ChordEngineUpdateTests SOURCES UpdateTests.cpp LIBRARIES ChordEngineServices
                  DEFINITIONS CHORDENGINE_UPDATE_OFFLINE_TRANSPORT=1)
 chordengine_test(ChordEnginePackTests SOURCES PackTests.cpp LIBRARIES ChordEngineServices)
+chordengine_test(ChordEnginePresetPackContentTests SOURCES PresetPackContentTests.cpp LIBRARIES ChordEngineServices)
 chordengine_test(ChordEngineProcessorIntegrationTests SOURCES ProcessorIntegrationTests.cpp
                  LIBRARIES ChordEngineProcessorIsolated)
 chordengine_test(ChordEngineFunctionalTests SOURCES FunctionalTests.cpp LIBRARIES ChordEngineProcessorIsolated)
