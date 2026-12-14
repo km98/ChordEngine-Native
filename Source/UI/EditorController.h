@@ -207,6 +207,9 @@ private:
 
     Wordmark* wordmark_ {};
     PillButton *navChord_ {}, *navPacks_ {}, *navInfo_ {};
+    // 0.6.1: "UPDATE AVAILABLE" beside the navigation while the update
+    // service offers a newer release; a click opens the INFO page.
+    PillButton* updateBadge_ {};
     Label *keyLabel_ {}, *scaleLabel_ {}, *presetLabel_ {}, *presetCounter_ {};
     ComboBox *keySelector_ {}, *scaleSelector_ {}, *presetSelector_ {};
     StepButton *presetPrevious_ {}, *presetNext_ {};
@@ -238,7 +241,7 @@ private:
     LicenseKeyField* licenseKeyEditor_ {};
     PillButton* activateLicense_ {};
     Label *updatesHeader_ {}, *infoCurrentVersion_ {}, *infoLatestVersion_ {}, *infoStatus_ {};
-    PillButton *checkUpdates_ {}, *openStudio_ {}, *signIn_ {}, *signOut_ {};
+    PillButton *checkUpdates_ {}, *getUpdate_ {}, *openStudio_ {}, *signIn_ {}, *signOut_ {};
     Label *infoAuthHint_ {}, *trialHeader_ {}, *trialStatus_ {}, *helpTitle_ {}, *helpCopy_ {};
     PillButton* helpButton_ {};
     Label* footer_ {};
@@ -255,6 +258,7 @@ private:
     std::filesystem::path takeExportDir_;
     chordengine::licensing::LicensingBoundary* licensing_ = nullptr;
     std::unique_ptr<chordengine::updates::UpdateService> updates_;
+    std::function<bool(const std::string&)> openUrl_;
     chordengine::core::CoreConfiguration displayedConfiguration_ {};
     Page page_ = Page::chord;
     bool gateVisible_ = false;

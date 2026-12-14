@@ -717,7 +717,78 @@ int main()
         casePassed();
     }
 
-    constexpr int expectedCaseCount = 16;
+    // =================================================================
+    // 17. The top-bar badge and GET UPDATE (0.6.1) show only while the
+    //     service offers a newer release: never while checking, up to date,
+    //     without a published release, offline or after a failed check.
+    // =================================================================
+    {
+        const std::string build = chordengine::updates::currentBuildVersionString;
+        const auto body = [&build](const std::string& latest, const std::string& decision, bool available,
+                                   bool mandatory)
+        {
+            return std::string(R"({"success":true,"data":{"product":"chordengine","currentVersion":")") + build
+                + R"(","latestVersion":")" + latest + R"(","updateAvailable":)" + (available ? "true" : "false")
+                + R"(,"decision":")" + decision + R"(","mustUpdate":)" + (mandatory ? "true" : "false")
+                + R"(,"mandatory":)" + (mandatory ? "true" : "false") + R"(,"status":")"
+                + (available ? "updateAvailable" : "upToDate") + R"("}})";
+        };
+        const auto check = [](const std::string& name, std::vector<ScriptedReply> script)
+        {
+            auto transport = std::make_unique<FakeTransport>();
+            transport->scripted = std::move(script);
+            UpdateService service(chordengine::updates::currentBuildVersionString,
+                                  temporaryCacheFile("badge-" + name), std::move(transport));
+            return service.performCheck();
+        };
+
+        const auto newer = check("newer", { { 200, body("99.0.0", "optionalUpdate", true, false), true, false } });
+        require(newer.status == UpdateStatus::updateAvailable && chordengine::updates::offersUpdate(newer),
+                "badge: a newer published release shows the badge");
+        const auto required = check("required", { { 200, body("99.0.0", "mandatoryUpdate", true, true), true, false } });
+        require(chordengine::updates::offersUpdate(required), "badge: a mandatory release shows the badge");
+        const auto current = check("current", { { 200, body(build, "upToDate", false, false), true, false } });
+        require(current.status == UpdateStatus::upToDate && !chordengine::updates::offersUpdate(current),
+                "badge: hidden when up to date");
+        const auto unpublished = check("unpublished", { { 200, std::string(liveNoPublishedRelease), true, false } });
+        require(!chordengine::updates::offersUpdate(unpublished), "badge: hidden without a published release");
+        const auto offline = check("offline", {});
+        require(offline.status == UpdateStatus::error && !chordengine::updates::offersUpdate(offline),
+                "badge: hidden when the service cannot be reached");
+        const auto failed = check("failed", { { 500, "{}", true, false } });
+        require(!chordengine::updates::offersUpdate(failed), "badge: hidden when the check failed");
+        const auto refused = check("refused", { { 200, body("not-a-version", "optionalUpdate", true, false), true, false } });
+        require(!chordengine::updates::offersUpdate(refused), "badge: hidden when the answer is refused");
+
+        // A cached "update available" answer, then the service goes away: the
+        // offline state hides the badge.
+        const auto cacheFile = temporaryCacheFile("badge-cached");
+        {
+            auto online = std::make_unique<FakeTransport>();
+            online->scripted = { { 200, body("99.0.0", "optionalUpdate", true, false), true, false } };
+            UpdateService seeding(chordengine::updates::currentBuildVersionString, cacheFile, std::move(online));
+            require(chordengine::updates::offersUpdate(seeding.performCheck()), "badge: the seed offers an update");
+        }
+        UpdateService offlineAfter(chordengine::updates::currentBuildVersionString, cacheFile,
+                                   std::make_unique<FakeTransport>());
+        const auto stale = offlineAfter.performCheck();
+        require(stale.status == UpdateStatus::offlineCached && !chordengine::updates::offersUpdate(stale),
+                "badge: hidden while offline, even with a cached update answer");
+
+        UpdateView checking;
+        checking.status = UpdateStatus::checking;
+        checking.latestVersion = "99.0.0";
+        require(!chordengine::updates::offersUpdate(checking), "badge: hidden while checking");
+        UpdateView same;
+        same.status = UpdateStatus::updateAvailable;
+        same.currentVersion = same.latestVersion = build;
+        require(!chordengine::updates::offersUpdate(same), "badge: never offers the running version");
+        require(std::string(chordengine::updates::downloadPageUrl) == "https://music-prod.com/chordengine",
+                "GET UPDATE opens the ChordEngine download page");
+        casePassed();
+    }
+
+    constexpr int expectedCaseCount = 17;
     require(casesPassed == expectedCaseCount,
             "every update case must run: expected " + std::to_string(expectedCaseCount)
                 + ", executed " + std::to_string(casesPassed));

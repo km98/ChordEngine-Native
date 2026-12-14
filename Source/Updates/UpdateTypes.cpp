@@ -165,6 +165,12 @@ std::string latestVersionLine(const UpdateView& view)
     return "Latest version  -";
 }
 
+bool offersUpdate(const UpdateView& view) noexcept
+{
+    return view.status == UpdateStatus::updateAvailable && !view.latestVersion.empty()
+        && view.latestVersion != view.currentVersion;
+}
+
 std::string statusLine(const UpdateView& view)
 {
     std::string base;

@@ -20,8 +20,9 @@ endif()
 # VST3 class info, the version the licensing bridge sends as `plugin_version`,
 # the update client, and the packaging script's default.
 #
-# 0.6.0 is the JUCE-free rebuild (branch juce-free).
-set(CHORDENGINE_VERSION "0.6.0")
+# 0.6.0 is the JUCE-free rebuild (branch juce-free); 0.6.1 adds the update
+# badge and ships the bundled preset packs.
+set(CHORDENGINE_VERSION "0.6.1")
 # A release build for one platform may carry its own number (e.g. the Windows
 # installer is numbered after the current Mac release). Unset, nothing changes.
 if(DEFINED CHORDENGINE_VERSION_OVERRIDE AND NOT CHORDENGINE_VERSION_OVERRIDE STREQUAL "")
@@ -105,6 +106,22 @@ add_library(ChordEngineEngine STATIC
 target_include_directories(ChordEngineEngine PUBLIC Source)
 target_compile_options(ChordEngineEngine PRIVATE ${CHORDENGINE_WARNINGS})
 
+# --- preset packs shipped inside the plug-in (Source/Packs/BundledPacks.h) -----------------
+# Embedded byte for byte at configure time; everyone gets them with the plug-in.
+set(CHORDENGINE_BUNDLED_PACKS
+    chordengine-edm-anthems
+    chordengine-deep-house-keys
+    chordengine-future-bass-feels
+    chordengine-retro-nights
+    chordengine-soulful-keys)
+include(${CMAKE_CURRENT_SOURCE_DIR}/Tools/EmbedPacks.cmake)
+set(CHORDENGINE_BUNDLED_PACK_FILES "")
+foreach(slug IN LISTS CHORDENGINE_BUNDLED_PACKS)
+    list(APPEND CHORDENGINE_BUNDLED_PACK_FILES ${CMAKE_CURRENT_SOURCE_DIR}/Resources/Packs/${slug}.json)
+endforeach()
+set(CHORDENGINE_BUNDLED_PACK_SOURCE ${CMAKE_CURRENT_BINARY_DIR}/Generated/BundledPackData.cpp)
+embed_preset_packs(${CHORDENGINE_BUNDLED_PACK_SOURCE} ${CHORDENGINE_BUNDLED_PACK_FILES})
+
 # --- account, update and pack services -----------------------------------------------------
 add_library(ChordEngineServices STATIC
     Source/Licensing/LicensingTypes.cpp
@@ -120,7 +137,9 @@ add_library(ChordEngineServices STATIC
     Source/Updates/UpdateService.cpp
     Source/Packs/PackFormat.cpp
     Source/Packs/PackLibrary.cpp
-    Source/Packs/PackStoreClient.cpp)
+    Source/Packs/PackStoreClient.cpp
+    Source/Packs/BundledPacks.cpp
+    ${CHORDENGINE_BUNDLED_PACK_SOURCE})
 target_include_directories(ChordEngineServices PUBLIC Source)
 target_compile_definitions(ChordEngineServices PUBLIC ${CHORDENGINE_VERSION_DEFINITIONS})
 target_compile_options(ChordEngineServices PRIVATE ${CHORDENGINE_WARNINGS})

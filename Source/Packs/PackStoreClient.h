@@ -186,7 +186,7 @@ private:
 // ---------------------------------------------------------- store view
 enum class PackStatus
 {
-    builtIn,            // the stock pack
+    builtIn,            // the stock pack and the packs shipped inside the plug-in
     installed,          // on disk, usable, up to date
     updateAvailable,    // on disk, usable, the catalog has a newer version
     available,          // member, not installed: click to download

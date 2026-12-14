@@ -24,7 +24,11 @@ class PackLibrary
 public:
     static constexpr const char* fileExtension = ".chordpack";
 
-    explicit PackLibrary(std::filesystem::path packsDirectory);
+    // `builtIn`: packs shipped inside the plug-in (bundledPacks()). They are
+    // listed right after the stock pack, usable by everyone, and never read
+    // from, written to or removed from disk; a file on disk with one of their
+    // slugs is ignored.
+    explicit PackLibrary(std::filesystem::path packsDirectory, std::vector<PackDefinition> builtIn = {});
 
     // <Application Support>/Music-Prod/ChordEngine/Packs - beside auth.json,
     // the same root the licensing state uses.
@@ -48,16 +52,17 @@ public:
     std::string install(const std::string& slug, const platform::Bytes& bytes,
                          const std::string& expectedSha256);
 
-    // Deletes an installed pack. Returns "" on success. The stock pack cannot
-    // be removed.
+    // Deletes an installed pack. Returns "" on success. The stock pack and
+    // the built-in packs cannot be removed.
     std::string remove(const std::string& slug);
 
-    // Stock first, then installed packs ordered by name.
+    // Stock first, then the built-in packs, then installed packs; each group
+    // ordered by name.
     const std::vector<PackDefinition>& list() const noexcept { return packs_; }
     const PackDefinition* find(const std::string& slug) const noexcept;
 
-    // The packs whose presets may be offered right now: the stock pack always,
-    // downloaded packs only while the account is an active Music-Prod+ member
+    // The packs whose presets may be offered right now: the stock and
+    // built-in packs always, downloaded packs only while the account is an active Music-Prod+ member
     // (`subscribed` of the cached, verified entitlement). This is a client
     // convenience; the store's download gate is the real one.
     std::vector<const PackDefinition*> usablePacks(bool memberActive) const;
@@ -65,8 +70,11 @@ public:
 
 private:
     void sortAndPinStock();
+    void resetToBuiltIn();
+    bool isBuiltInSlug(const std::string& slug) const noexcept;
 
     std::filesystem::path directory_;
+    std::vector<PackDefinition> builtIn_;
     std::vector<PackDefinition> packs_;
     std::vector<std::string> scanErrors_;
 

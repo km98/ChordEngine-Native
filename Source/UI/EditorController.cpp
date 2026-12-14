@@ -8,6 +8,7 @@
 #include "Core/ChordPresetSystem.h"
 #include "Core/ScaleSystem.h"
 #include "Licensing/LicensingBoundary.h"
+#include "Packs/BundledPacks.h"
 #include "Packs/PackLibrary.h"
 #include "Packs/PackStoreClient.h"
 #include "Platform/Platform.h"
@@ -233,6 +234,11 @@ EditorController::EditorController(EditorHost& host, EditorRoot& root, EditorOpt
     navChord_->onClick = [this] { setSelectedPage(Page::chord); };
     navPacks_->onClick = [this] { setSelectedPage(Page::packs); };
     navInfo_->onClick = [this] { setSelectedPage(Page::info); };
+    updateBadge_ = pill("update-badge", "UPDATE AVAILABLE", 4.0f, 24.0f, 9.5f);
+    updateBadge_->setPalette(st::transparent, st::accent, st::accent.withAlpha(0.8f), st::accentSoft);
+    updateBadge_->setTooltip("A newer ChordEngine is available. Open INFO to get it.");
+    updateBadge_->setVisible(false);
+    updateBadge_->onClick = [this] { setSelectedPage(Page::info); };
 
     keyLabel_ = label("key-label", "KEY", st::dim);
     scaleLabel_ = label("scale-label", "SCALE", st::dim);
@@ -477,6 +483,15 @@ EditorController::EditorController(EditorHost& host, EditorRoot& root, EditorOpt
             updates_->checkNow();
         updateInfoDisplay();
     };
+    getUpdate_ = pill("get-update", "GET UPDATE", 4.0f, 28.0f, 9.5f);
+    getUpdate_->setPalette(st::accent, st::onAccent, st::transparent, st::accent.darker(0.2f));
+    getUpdate_->setTooltip("Open the ChordEngine download page on music-prod.com to download and install the update.");
+    getUpdate_->setVisible(false);
+    getUpdate_->onClick = [this]
+    {
+        if (openUrl_)
+            openUrl_(chordengine::updates::downloadPageUrl);
+    };
     openStudio_ = pill("open-music-prod-studio", "OPEN MUSIC-PROD STUDIO", 4.0f, 28.0f, 9.5f);
     openStudio_->setPalette(st::transparent, st::text, st::border, st::raised);
     openStudio_->setTooltip("Open Music-Prod Studio through its registered musicprodstudio:// URL scheme.");
@@ -578,7 +593,13 @@ EditorController::EditorController(EditorHost& host, EditorRoot& root, EditorOpt
     proc.licensing().editorOpened();
     licensing_->setInfoPageVisible(false);
 
-    packLibrary_ = std::make_unique<chordengine::packs::PackLibrary>(storage / "Packs");
+    openUrl_ = options.openUrl ? std::move(options.openUrl)
+                               : std::function<bool(const std::string&)>(
+                                     [](const std::string& url) { return platform::openUrl(url); });
+
+    // The stock pack plus the packs shipped inside the plug-in (0.6.1).
+    packLibrary_ = std::make_unique<chordengine::packs::PackLibrary>(storage / "Packs",
+                                                                     chordengine::packs::bundledPacks());
     packLibrary_->scan();
     packTransport_ = std::move(options.packTransport);
     if (packTransport_ == nullptr)
@@ -764,6 +785,7 @@ void EditorController::layout()
     navChord_->setBounds(design(588, 24, 56, 24));
     navPacks_->setBounds(design(648, 24, 56, 24));
     navInfo_->setBounds(design(708, 24, 52, 24));
+    updateBadge_->setBounds(design(448, 24, 124, 24));
 
     packsTitle_->setBounds(design(40, 80, 440, 36));
     packsSubtitle_->setBounds(design(40, 118, 520, 18));
@@ -847,6 +869,7 @@ void EditorController::layout()
     infoLatestVersion_->setBounds(design(192, 424, 340, 20));
     infoStatus_->setBounds(design(192, 446, 380, 30));
     checkUpdates_->setBounds(design(600, 402, 160, 28));
+    getUpdate_->setBounds(design(600, 438, 160, 28));
     trialHeader_->setBounds(design(40, 488, 136, 12));
     trialStatus_->setBounds(design(192, 482, 568, 30));
     helpTitle_->setBounds(design(40, 547, 136, 12));
@@ -1216,6 +1239,9 @@ void EditorController::updateInfoDisplay()
     infoLatestVersion_->setText(chordengine::updates::latestVersionLine(update));
     infoStatus_->setText(chordengine::updates::statusLine(update));
     infoStatus_->setColour(st::displayTone(chordengine::updates::statusColour(update)));
+    const bool offersUpdate = chordengine::updates::offersUpdate(update);
+    updateBadge_->setVisible(offersUpdate && !gateVisible_);
+    getUpdate_->setVisible(offersUpdate && page_ == Page::info && !gateVisible_);
     trialStatus_->setText(chordengine::licensing::trialStatusText(snapshot));
     trialStatus_->setColour(st::displayTone(chordengine::licensing::trialStatusColour(snapshot)));
     const bool signedIn = chordengine::licensing::isSignedIn(snapshot);
