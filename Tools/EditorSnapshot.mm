@@ -18,6 +18,7 @@
 #include "Platform/Platform.h"
 #include "PluginProcessor.h"
 #include "UI/EditorHost.h"
+#include "Updates/UpdateTransport.h"
 
 #include <cmath>
 #include <cstdio>
@@ -203,6 +204,29 @@ public:
         chordengine::platform::callOnMainThread([deliver = std::move(callback)] { deliver({}); });
     }
 };
+// A canned update service answer (0.6.1 badge renders): a newer release, or
+// "up to date" for this build. No network.
+class SnapshotUpdateTransport final : public chordengine::updates::UpdateTransport
+{
+public:
+    explicit SnapshotUpdateTransport(bool newer) : newer_(newer) {}
+    chordengine::updates::TransportReply get(const std::string&) override
+    {
+        const std::string build = chordengine::updates::currentBuildVersionString;
+        const std::string latest = newer_ ? "0.6.2" : build;
+        chordengine::updates::TransportReply reply;
+        reply.transportOk = true;
+        reply.status = 200;
+        reply.body = R"({"success":true,"data":{"product":"chordengine","currentVersion":")" + build
+            + R"(","latestVersion":")" + latest + R"(","updateAvailable":)" + (newer_ ? "true" : "false")
+            + R"(,"decision":")" + (newer_ ? "optionalUpdate" : "upToDate") + R"(","mustUpdate":false,"status":")"
+            + (newer_ ? "updateAvailable" : "upToDate") + R"("}})";
+        return reply;
+    }
+
+private:
+    bool newer_;
+};
 } // namespace
 
 int main(int argc, const char* argv[])
@@ -321,6 +345,53 @@ int main(int argc, const char* argv[])
             ok = snapshot(editor, 1280, 1280, "-packs") && ok;
             chordengine::ui::detachEditorView(editor);
             fs::remove_all(packState);
+        }
+        // 0.6.1: the top-bar update badge (shown for a newer release, hidden
+        // when up to date), the INFO page it opens, and the built-in packs.
+        for (const bool newer : { true, false })
+        {
+            const auto updateState = outDir / (newer ? "SnapshotUpdateNewer" : "SnapshotUpdateCurrent");
+            fs::remove_all(updateState);
+            fs::create_directories(updateState);
+            ChordEngineAudioProcessor processor(false);
+            processor.prepareToPlay(44100.0, 512);
+            SnapshotHost host(processor);
+            chordengine::ui::EditorOptions options;
+            options.storageDirectory = updateState;
+            options.updateTransport = std::make_unique<SnapshotUpdateTransport>(newer);
+            options.packTransport = std::make_unique<SnapshotStoreTransport>();
+            options.openUrl = [](const std::string& url)
+            {
+                std::cout << "GET UPDATE would open " << url << std::endl;
+                return true;
+            };
+            NSView* editor = chordengine::ui::createEditorViewWithOptions(host, 800, 800, std::move(options));
+            for (int wait = 0; wait < 40; ++wait)
+            {
+                chordengine::platform::runMainLoopFor(50);
+                chordengine::ui::refreshEditor(editor);
+                if (chordengine::ui::editorControlText(editor, "info-update-status").find("Checking") == std::string::npos)
+                    break;
+            }
+            const std::string tag = newer ? "-update-badge" : "-up-to-date";
+            ok = snapshot(editor, 800, 800, tag) && ok;
+            ok = snapshot(editor, 640, 640, tag) && ok;
+            if (newer)
+            {
+                ok = chordengine::ui::clickEditorControl(editor, "update-badge") && ok;
+                ok = snapshot(editor, 800, 800, "-update-badge-info") && ok;
+                ok = chordengine::ui::clickEditorControl(editor, "get-update") && ok;
+                ok = chordengine::ui::clickEditorControl(editor, "packs-button") && ok;
+                chordengine::platform::runMainLoopFor(200);
+                ok = snapshot(editor, 800, 800, "-packs-built-in") && ok;
+            }
+            else
+            {
+                ok = chordengine::ui::clickEditorControl(editor, "info-button") && ok;
+                ok = snapshot(editor, 800, 800, "-up-to-date-info") && ok;
+            }
+            chordengine::ui::detachEditorView(editor);
+            fs::remove_all(updateState);
         }
         fs::remove_all(stateDirectory);
 

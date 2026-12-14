@@ -79,6 +79,13 @@ struct PackDefinition
     std::string description;
     std::vector<PackPreset> presets;
     bool isStock = false; // derived from the slug, never read from JSON
+    // Shipped inside the plug-in (0.6.1, see BundledPacks.h): set by the code
+    // that loads the embedded data, never read from JSON. Not part of ==.
+    bool isBundled = false;
+
+    // The stock pack or a pack shipped inside the plug-in: always present,
+    // usable by everyone, never downloaded, replaced or removed.
+    bool isBuiltIn() const noexcept { return isStock || isBundled; }
 
     bool operator==(const PackDefinition& other) const noexcept;
     bool operator!=(const PackDefinition& other) const noexcept { return !(*this == other); }

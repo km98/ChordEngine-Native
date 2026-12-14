@@ -295,7 +295,13 @@ int main(int argc, char** argv)
         check(processor.configurationSnapshot().preset == preset, "preset previous (clicked) goes back");
         check(controller.selectItem("chord-selector", 1), "preset selector choice");
         check(static_cast<int>(processor.configurationSnapshot().preset) == 0, "preset selector sets the preset");
-        check(controller.controlText("preset-counter") == "01 / 12", "preset counter follows");
+        // The menu holds the stock presets and the built-in packs' presets (0.6.1).
+        const auto menuSize = controller.itemIds("chord-selector").size();
+        check(menuSize > 12 && controller.controlText("preset-counter") == "01 / " + std::to_string(menuSize),
+              "preset counter follows");
+        // Offline test build: no update is offered, so the top-bar badge stays hidden.
+        check(controller.hasControl("update-badge") && !controller.isControlVisible("update-badge"),
+              "the update badge is hidden without an update");
         check(controller.selectItem("key-selector", 3) && processor.configurationSnapshot().keyIndex == 2,
               "key selector sets the key");
         check(controller.selectItem("scale-selector", 1) && static_cast<int>(processor.configurationSnapshot().scale) == 0,

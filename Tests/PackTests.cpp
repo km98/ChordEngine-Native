@@ -16,6 +16,7 @@
 
 #include "Core/ChordPresetSystem.h"
 #include "Licensing/LicensingTypes.h"
+#include "Packs/BundledPacks.h"
 #include "Packs/PackFormat.h"
 #include "Packs/PackLibrary.h"
 #include "Packs/PackStoreClient.h"
@@ -26,6 +27,7 @@
 
 #include <chrono>
 #include <filesystem>
+#include <fstream>
 #include <string>
 #include <thread>
 
@@ -903,7 +905,94 @@ int main(int argc, char** argv)
         casePassed("store view: status merge table (8 rows + offline + withdrawn)");
     }
 
-    constexpr int expectedCaseCount = 9;
+    // =================================================================
+    // 10. Packs shipped inside the plug-in (0.6.1): the five packs load from
+    //     the embedded data, are usable by everyone and are never downloaded,
+    //     replaced or removed; downloaded packs keep working beside them.
+    // =================================================================
+    {
+        const std::vector<std::string> expectedSlugs { "chordengine-edm-anthems", "chordengine-deep-house-keys",
+                                                       "chordengine-future-bass-feels", "chordengine-retro-nights",
+                                                       "chordengine-soulful-keys" };
+        std::string error;
+        const auto files = packs::bundledPackFiles();
+        require(files.size() == expectedSlugs.size(), "five packs are embedded");
+        for (std::size_t index = 0; index < files.size(); ++index)
+        {
+            require(files[index].slug == expectedSlugs[index], "embedded pack " + expectedSlugs[index]);
+            require(files[index].json == loadText("Resources/Packs/" + expectedSlugs[index] + ".json"),
+                    expectedSlugs[index] + ": embedded byte for byte from Resources/Packs");
+        }
+        const auto& bundled = packs::bundledPacks();
+        require(bundled.size() == expectedSlugs.size(), "every embedded pack loads and validates");
+        for (const auto& pack : bundled)
+            require(pack.isBundled && !pack.isStock && pack.isBuiltIn() && !pack.presets.empty(),
+                    pack.slug + ": loaded as a built-in pack with presets");
+
+        ScratchDir scratch;
+        const auto packsDir = scratch.dir / "Packs";
+        std::filesystem::create_directories(packsDir);
+
+        // A stray file on disk with a built-in slug is ignored: the plug-in's copy plays.
+        auto stray = *packs::parse(files[1].json, error);
+        stray.presets[0].name = "Stray Copy";
+        stray.version = "9.0.0";
+        {
+            std::ofstream out(packsDir / (stray.slug + ".chordpack"), std::ios::binary);
+            out << packs::toJson(stray);
+        }
+
+        packs::PackLibrary library(packsDir, bundled);
+        library.scan();
+        require(library.list().size() == 1 + bundled.size() && library.list()[0].isStock,
+                "stock first, then the five built-in packs");
+        for (std::size_t index = 1; index < library.list().size(); ++index)
+            require(library.list()[index].isBundled, "the built-in packs follow the stock pack");
+        const auto* kept = library.find(stray.slug);
+        require(kept != nullptr && kept->isBundled && kept->version == "1.0.0" && kept->presets[0].name != "Stray Copy",
+                "a file on disk never replaces a built-in pack");
+        require(library.usablePacks(false).size() == 1 + bundled.size(),
+                "built-in packs are usable without a membership or sign-in");
+
+        const auto bundledBytes = bytesOf(files[0].json);
+        require(library.install(files[0].slug, bundledBytes, packs::sha256Hex(bundledBytes)) == "this pack is built in",
+                "a built-in pack is never installed over");
+        require(library.remove(files[0].slug) == "this pack is built in" && library.find(files[0].slug) != nullptr,
+                "a built-in pack cannot be removed");
+
+        // Downloaded packs still install and stay member-only beside them.
+        const auto testBytes = bytesOf(loadText("Resources/Packs/chordengine-test-pack.json"));
+        require(library.install("chordengine-test-pack", testBytes, packs::sha256Hex(testBytes)).empty(),
+                "a downloaded pack installs beside the built-in packs");
+        require(library.list().back().slug == "chordengine-test-pack", "downloaded packs come after the built-in ones");
+        require(library.usablePacks(false).size() == 1 + bundled.size()
+                    && library.usablePacks(true).size() == 2 + bundled.size(),
+                "downloaded packs stay member-only");
+
+        // Store view: built in for everyone, offline or with a catalog that lists them.
+        auto catalog = *packs::parseCatalog(catalogJson("1.0.0", repeated("c", 64)), error);
+        packs::CatalogEntry listed = catalog.packs[0];
+        listed.slug = files[1].slug;
+        listed.name = "Listed in the store";
+        listed.version = "2.0.0";
+        catalog.packs.push_back(listed);
+        for (const packs::StoreAccess access : { packs::StoreAccess { false, false }, packs::StoreAccess { true, false },
+                                                 packs::StoreAccess { true, true } })
+            for (const packs::Catalog* source : { static_cast<const packs::Catalog*>(nullptr), static_cast<const packs::Catalog*>(&catalog) })
+            {
+                const auto listings = packs::mergeListings(source, library, access);
+                require(listings.size() == 2 + bundled.size(), "each pack is listed once");
+                for (std::size_t index = 0; index <= bundled.size(); ++index)
+                    require(listings[index].status == PackStatus::builtIn && listings[index].usable
+                                && !listings[index].canDownload
+                                && chordengine::text::startsWith(listings[index].statusText, "Built in"),
+                            listings[index].slug + ": built in, usable, nothing to download");
+                require(listings.back().slug == "chordengine-test-pack", "the downloadable pack is listed after them");
+            }
+        casePassed("built-in packs: embedded, usable by everyone, never replaced");
+    }
+
+    constexpr int expectedCaseCount = 10;
     require(casesPassed == expectedCaseCount,
             "every case must run: expected " + std::to_string(expectedCaseCount) + ", executed "
                 + std::to_string(casesPassed));

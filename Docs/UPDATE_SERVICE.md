@@ -71,6 +71,17 @@ the Status rows.
 Every row also shows `Current version  <actual build version>`. A restored
 answer is marked `(cached)`.
 
+## Update badge and GET UPDATE (0.6.1)
+
+While the state is **update available** or **update required**
+(`offersUpdate()`), the top bar shows an `UPDATE AVAILABLE` badge beside
+CHORD / PACKS / INFO; a click opens the INFO page. There, a `GET UPDATE`
+button opens the ChordEngine download page
+(`https://music-prod.com/chordengine`, `downloadPageUrl`) in the browser,
+where the installer is downloaded and run. Both are hidden while checking,
+up to date, without a published release, offline (even with a cached
+answer) and after a failed check.
+
 ## Threading
 
 * `UpdateService` owns `juce::ThreadPool pool_ { 1 }` — exactly one background
@@ -111,5 +122,5 @@ an explicit click may always request another.
 (including `noPublishedRelease` never being "up to date"), the 503-only retry
 policy, the cache, the state transitions, the single-worker threading model, the
 licensing-isolation invariants and the fact that the actual build version is the
-one sent and displayed — 16 deterministic cases, none of which touches the live
-service.
+one sent and displayed, and when the top-bar badge may show — 17
+deterministic cases, none of which touches the live service.

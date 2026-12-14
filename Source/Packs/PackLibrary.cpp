@@ -13,10 +13,35 @@ constexpr const char* tempPrefix = ".install-";
 constexpr const char* tempSuffix = ".tmp";
 } // namespace
 
-PackLibrary::PackLibrary(std::filesystem::path packsDirectory)
+PackLibrary::PackLibrary(std::filesystem::path packsDirectory, std::vector<PackDefinition> builtIn)
     : directory_(std::move(packsDirectory))
 {
+    for (auto& pack : builtIn)
+    {
+        if (pack.isStock || !isValidSlug(pack.slug) || isBuiltInSlug(pack.slug))
+            continue;
+        pack.isBundled = true;
+        builtIn_.push_back(std::move(pack));
+    }
+    resetToBuiltIn();
+}
+
+void PackLibrary::resetToBuiltIn()
+{
+    packs_.clear();
     packs_.push_back(makeStockPack());
+    packs_.insert(packs_.end(), builtIn_.begin(), builtIn_.end());
+    sortAndPinStock();
+}
+
+bool PackLibrary::isBuiltInSlug(const std::string& slug) const noexcept
+{
+    if (slug == stockSlug)
+        return true;
+    for (const auto& pack : builtIn_)
+        if (pack.slug == slug)
+            return true;
+    return false;
 }
 
 std::filesystem::path PackLibrary::defaultPacksDirectory()
@@ -32,9 +57,8 @@ std::filesystem::path PackLibrary::fileFor(const std::string& slug) const
 
 void PackLibrary::scan()
 {
-    packs_.clear();
     scanErrors_.clear();
-    packs_.push_back(makeStockPack());
+    resetToBuiltIn();
 
     std::error_code error;
     if (!std::filesystem::is_directory(directory_, error))
@@ -51,7 +75,10 @@ void PackLibrary::scan()
             std::filesystem::remove(entry.path(), error);
             continue;
         }
-        if (entry.path().extension() == fileExtension)
+        // A built-in pack is never loaded from disk: the plug-in's own copy
+        // is the one that plays.
+        const auto stem = entry.path().stem().string();
+        if (entry.path().extension() == fileExtension && (stem == stockSlug || !isBuiltInSlug(stem)))
             files.push_back(entry.path());
     }
     std::sort(files.begin(), files.end());
@@ -97,8 +124,8 @@ std::string PackLibrary::install(const std::string& slug, const platform::Bytes&
 {
     if (!isValidSlug(slug))
         return "invalid pack id";
-    if (slug == stockSlug)
-        return "the stock pack is built in";
+    if (isBuiltInSlug(slug))
+        return slug == stockSlug ? "the stock pack is built in" : "this pack is built in";
     if (bytes.size() > maxPackBytes)
         return "pack is larger than the size limit";
 
@@ -154,8 +181,8 @@ std::string PackLibrary::install(const std::string& slug, const platform::Bytes&
 
 std::string PackLibrary::remove(const std::string& slug)
 {
-    if (slug == stockSlug)
-        return "the stock pack is built in";
+    if (isBuiltInSlug(slug))
+        return slug == stockSlug ? "the stock pack is built in" : "this pack is built in";
 
     const auto it = std::find_if(packs_.begin(), packs_.end(),
                                  [&slug](const PackDefinition& pack) { return pack.slug == slug; });
@@ -181,7 +208,7 @@ const PackDefinition* PackLibrary::find(const std::string& slug) const noexcept
 
 bool PackLibrary::isUsable(const PackDefinition& pack, bool memberActive) noexcept
 {
-    return pack.isStock || memberActive;
+    return pack.isBuiltIn() || memberActive;
 }
 
 std::vector<const PackDefinition*> PackLibrary::usablePacks(bool memberActive) const
@@ -200,6 +227,8 @@ void PackLibrary::sortAndPinStock()
                      {
                          if (a.isStock != b.isStock)
                              return a.isStock;
+                         if (a.isBundled != b.isBundled)
+                             return a.isBundled;
                          const auto nameA = text::toLower(a.name);
                          const auto nameB = text::toLower(b.name);
                          return nameA != nameB ? nameA < nameB : a.slug < b.slug;

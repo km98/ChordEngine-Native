@@ -485,19 +485,22 @@ std::vector<PackListing> mergeListings(const Catalog* catalog, const PackLibrary
         listings.push_back(std::move(listing));
     };
 
-    // 1. The stock pack: built in, never gated here.
-    if (const auto* stock = library.find(stockSlug))
+    // 1. The stock pack, then the packs shipped inside the plug-in: built
+    //    in, never gated here and never downloaded.
+    for (const auto& pack : library.list())
     {
+        if (!pack.isBuiltIn())
+            continue;
         PackListing listing;
-        listing.slug = stock->slug;
-        listing.name = stock->name;
-        listing.description = stock->description;
-        listing.presetCount = static_cast<int>(stock->presets.size());
+        listing.slug = pack.slug;
+        listing.name = pack.name;
+        listing.description = pack.description;
+        listing.presetCount = static_cast<int>(pack.presets.size());
         listing.status = PackStatus::builtIn;
         listing.usable = true;
-        listing.installedVersion = stock->version;
+        listing.installedVersion = pack.version;
         if (catalog != nullptr)
-            if (const auto* entry = catalog->find(stockSlug))
+            if (const auto* entry = catalog->find(pack.slug))
             {
                 listing.inCatalog = true;
                 listing.latestVersion = entry->version;
@@ -511,6 +514,8 @@ std::vector<PackListing> mergeListings(const Catalog* catalog, const PackLibrary
         for (const auto& entry : catalog->packs)
         {
             if (entry.slug == stockSlug)
+                continue;
+            if (const auto* builtIn = library.find(entry.slug); builtIn != nullptr && builtIn->isBuiltIn())
                 continue;
 
             PackListing listing;
@@ -549,7 +554,7 @@ std::vector<PackListing> mergeListings(const Catalog* catalog, const PackLibrary
     //    installed pack while the catalog is unavailable.
     for (const auto& pack : library.list())
     {
-        if (pack.isStock || (catalog != nullptr && catalog->find(pack.slug) != nullptr))
+        if (pack.isBuiltIn() || (catalog != nullptr && catalog->find(pack.slug) != nullptr))
             continue;
 
         PackListing listing;

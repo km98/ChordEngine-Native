@@ -96,6 +96,17 @@ struct UpdateView
     std::int64_t checkedAtMs = 0;
 };
 
+// The ChordEngine download page. GET UPDATE (INFO page) opens it: the update
+// is downloaded and installed from there, the same way ChordEngine was first
+// installed. The client itself never downloads anything.
+inline constexpr const char* downloadPageUrl = "https://music-prod.com/chordengine";
+
+// True only while the service reports a newer (or mandatory) published
+// release for this build: drives the top-bar "UPDATE AVAILABLE" badge and the
+// GET UPDATE button. Never true while checking, up to date, without a
+// published release, offline or after a failed check.
+bool offersUpdate(const UpdateView& view) noexcept;
+
 // ---- INFO-page lines. `Current version` always shows the build version;
 // `Latest version` never shows "-" once a real answer exists.
 std::string currentVersionLine(const UpdateView& view);

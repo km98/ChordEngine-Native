@@ -5,9 +5,11 @@
 #import <AppKit/AppKit.h>
 
 #include "Licensing/LicensingTypes.h"
+#include "Packs/BundledPacks.h"
 #include "Platform/Platform.h"
 #include "PluginProcessor.h"
 #include "UI/EditorHost.h"
+#include "Updates/UpdateTransport.h"
 
 #include <algorithm>
 #include <array>
@@ -76,6 +78,37 @@ std::string readFile(const std::filesystem::path& path)
     return buffer.str();
 }
 
+// Answers every update check with a fixed reply (no network).
+class FixedUpdateTransport final : public chordengine::updates::UpdateTransport
+{
+public:
+    explicit FixedUpdateTransport(std::string reply, bool reachable = true)
+        : reply_(std::move(reply)), reachable_(reachable)
+    {
+    }
+    chordengine::updates::TransportReply get(const std::string&) override
+    {
+        chordengine::updates::TransportReply result;
+        result.transportOk = reachable_;
+        result.status = reachable_ ? 200 : 0;
+        result.body = reachable_ ? reply_ : std::string();
+        return result;
+    }
+
+private:
+    std::string reply_;
+    bool reachable_;
+};
+
+std::string updateReply(const std::string& latest, bool available)
+{
+    const std::string build = chordengine::updates::currentBuildVersionString;
+    return R"({"success":true,"data":{"product":"chordengine","currentVersion":")" + build + R"(","latestVersion":")"
+        + latest + R"(","updateAvailable":)" + (available ? "true" : "false") + R"(,"decision":")"
+        + (available ? "optionalUpdate" : "upToDate") + R"(","mustUpdate":false,"status":")"
+        + (available ? "updateAvailable" : "upToDate") + R"("}})";
+}
+
 NSView* openEditor(TestHost& host, const std::filesystem::path& storage)
 {
     ui::EditorOptions options;
@@ -124,7 +157,12 @@ int main()
             check(processor.configurationSnapshot().preset == preset, "preset previous goes back");
             check(ui::selectEditorItem(editor, "chord-selector", 1), "preset selector choice");
             check(static_cast<int>(processor.configurationSnapshot().preset) == 0, "preset selector sets the preset");
-            check(ui::editorControlText(editor, "preset-counter") == "01 / 12", "preset counter follows");
+            // The counter runs over the whole menu: the stock presets and the
+            // presets of the packs shipped inside the plug-in (0.6.1).
+            const auto menuSize = ui::editorItemIds(editor, "chord-selector").size();
+            check(menuSize > 12 && ui::editorControlText(editor, "preset-counter")
+                                       == "01 / " + std::to_string(menuSize),
+                  "preset counter follows");
 
             // Key and scale.
             check(ui::selectEditorItem(editor, "key-selector", 3), "key selector choice");
@@ -328,6 +366,122 @@ int main()
                   "an expired trial shows the gate instead of the page");
             check(ui::editorControlText(editor, "trial-gate-title") == "ACCESS EXPIRED", "gate title");
 
+            ui::detachEditorView(editor);
+        }
+
+        // ---- 0.6.1: the update badge and GET UPDATE ------------------------------
+        {
+            struct Scenario
+            {
+                const char* name;
+                std::string reply;
+                bool reachable;
+                bool badge;
+            };
+            const std::vector<Scenario> scenarios {
+                { "newer release", updateReply("99.0.0", true), true, true },
+                { "up to date", updateReply(chordengine::updates::currentBuildVersionString, false), true, false },
+                { "offline", "", false, false },
+                { "failed check", "{\"success\":false}", true, false },
+            };
+            for (const auto& scenario : scenarios)
+            {
+                const std::string name = scenario.name;
+                const auto scenarioStorage = storage / ("update-" + chordengine::platform::randomHex(4));
+                std::filesystem::create_directories(scenarioStorage);
+                TestHost host(false);
+                std::vector<std::string> opened;
+                ui::EditorOptions options;
+                options.storageDirectory = scenarioStorage;
+                options.updateTransport = std::make_unique<FixedUpdateTransport>(scenario.reply, scenario.reachable);
+                options.openUrl = [&opened](const std::string& url)
+                {
+                    opened.push_back(url);
+                    return true;
+                };
+                NSView* editor = ui::createEditorViewWithOptions(host, 800, 800, std::move(options));
+                for (int wait = 0; wait < 40 && ui::editorControlText(editor, "info-update-status").find("Checking") != std::string::npos; ++wait)
+                {
+                    chordengine::platform::runMainLoopFor(50);
+                    ui::refreshEditor(editor);
+                }
+                chordengine::platform::runMainLoopFor(100);
+                ui::refreshEditor(editor);
+                check(ui::isEditorControlVisible(editor, "update-badge") == scenario.badge,
+                      name + ": the badge is " + (scenario.badge ? "shown" : "hidden") + " (status: "
+                          + ui::editorControlText(editor, "info-update-status") + ")");
+                check(ui::isEditorControlVisible(editor, "piano-display"), name + ": the CHORD page stays open");
+                if (scenario.badge)
+                {
+                    check(ui::editorControlText(editor, "update-badge") == "UPDATE AVAILABLE", "the badge's text");
+                    // Clear of the navigation and the wordmark at every size.
+                    for (const int width : { 640, 800, 1280 })
+                    {
+                        ui::resizeEditorTo(editor, width);
+                        const CGRect badge = ui::editorControlBounds(editor, "update-badge");
+                        const CGRect frame = CGRectMake(0, 0, editor.frame.size.width, editor.frame.size.height);
+                        check(CGRectContainsRect(frame, badge) && badge.size.width > 0,
+                              "the badge is inside the editor at " + std::to_string(width));
+                        for (const char* other : { "chord-button", "packs-button", "info-button", "header-wordmark" })
+                            check(!CGRectIntersectsRect(badge, ui::editorControlBounds(editor, other)),
+                                  std::string("the badge is clear of ") + other + " at " + std::to_string(width));
+                        check(CGRectGetMinX(ui::editorControlBounds(editor, "chord-button")) - CGRectGetMaxX(badge)
+                                  >= 4.0 * width / 800.0,
+                              "the badge leaves a gap before CHORD at " + std::to_string(width));
+                    }
+                    ui::resizeEditorTo(editor, 800);
+                    check(!ui::isEditorControlVisible(editor, "get-update"), "GET UPDATE only on the INFO page");
+                    check(ui::clickEditorControl(editor, "update-badge"), "the badge is clickable");
+                    check(ui::isEditorControlVisible(editor, "info-title") && !ui::isEditorControlVisible(editor, "piano-display"),
+                          "the badge opens the INFO page");
+                    check(ui::editorControlText(editor, "info-update-status") == "Status  Update available",
+                          "INFO says an update is available");
+                    check(ui::isEditorControlVisible(editor, "get-update") && ui::clickEditorControl(editor, "get-update"),
+                          "GET UPDATE is offered on INFO");
+                    check(opened.size() == 1 && opened[0] == "https://music-prod.com/chordengine",
+                          "GET UPDATE opens the ChordEngine download page");
+                }
+                else
+                {
+                    check(ui::clickEditorControl(editor, "info-button") && !ui::isEditorControlVisible(editor, "get-update"),
+                          name + ": no GET UPDATE on INFO");
+                    check(opened.empty(), name + ": nothing is opened");
+                }
+                ui::detachEditorView(editor);
+            }
+        }
+
+        // ---- 0.6.1: the packs shipped inside the plug-in -------------------------
+        {
+            TestHost host(false);
+            auto& processor = host.processor();
+            const auto packStorage = storage / ("packs-" + chordengine::platform::randomHex(4));
+            std::filesystem::create_directories(packStorage);
+            NSView* editor = openEditor(host, packStorage);
+            const auto& bundled = chordengine::packs::bundledPacks();
+            check(bundled.size() == 5, "five packs ship inside the plug-in");
+            std::size_t bundledPresets = 0;
+            for (const auto& pack : bundled)
+                bundledPresets += pack.presets.size();
+            const auto ids = ui::editorItemIds(editor, "chord-selector");
+            check(ids.size() == 12 + bundledPresets,
+                  "signed out, the preset menu lists the stock presets and every built-in pack preset");
+            // The first entry after the stock presets is a built-in pack preset, and it plays.
+            check(ids.size() > 12 && ui::selectEditorItem(editor, "chord-selector", ids[12]), "a pack preset is selectable");
+            const auto selected = processor.packPreset();
+            // The menu lists the built-in packs by name: Deep House Keys first.
+            const chordengine::packs::PackDefinition* first = nullptr;
+            for (const auto& pack : bundled)
+                if (first == nullptr || pack.name < first->name)
+                    first = &pack;
+            check(selected.has_value() && first != nullptr && selected->packSlug == first->slug
+                      && selected->presetName == first->presets.front().name,
+                  "selecting it sets the pack preset on the processor");
+            runBlock(processor, { MidiEvent::noteOn(0, 1, 60, 100) });
+            const auto played = runBlock(processor, { MidiEvent::noteOff(0, 1, 60) });
+            check(count(played, false) >= 2, "the built-in pack preset plays a chord");
+            check(ui::clickEditorControl(editor, "packs-button") && ui::isEditorControlVisible(editor, "packs-title"),
+                  "PACKS page opens");
             ui::detachEditorView(editor);
         }
 

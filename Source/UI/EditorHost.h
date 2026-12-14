@@ -1,6 +1,7 @@
 #pragma once
 
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <string>
 
@@ -46,6 +47,8 @@ struct EditorOptions
     std::filesystem::path storageDirectory;
     std::unique_ptr<chordengine::updates::UpdateTransport> updateTransport;
     std::unique_ptr<chordengine::packs::PackStoreTransport> packTransport;
+    // Opens a web page (GET UPDATE). Empty = the system browser.
+    std::function<bool(const std::string& url)> openUrl;
 };
 } // namespace chordengine::ui
 

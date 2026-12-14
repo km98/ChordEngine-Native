@@ -21,6 +21,26 @@ a member can download every released pack.
 | `Tools/LocalPackServer.py` | stdlib-only local emulation of the store function |
 | `Backend/` | edge function + migration to port into the music-prod.com Supabase repo |
 
+## Packs shipped inside the plug-in (0.6.1)
+
+The five packs in `CHORDENGINE_BUNDLED_PACKS` (CMakeLists.txt) —
+`chordengine-edm-anthems`, `chordengine-deep-house-keys`,
+`chordengine-future-bass-feels`, `chordengine-retro-nights` and
+`chordengine-soulful-keys` — are embedded byte for byte from
+`Resources/Packs/<slug>.json` at configure time (`Tools/EmbedPacks.cmake`,
+`Source/Packs/BundledPacks.{h,cpp}`). Everyone gets them with the plug-in:
+
+- `PackLibrary` lists them right after the stock pack (`isBundled`,
+  `isBuiltIn()`); they are usable without sign-in or membership and appear
+  in the CHORD PRESET menu under their pack names.
+- They are never installed, replaced or removed, and a `.chordpack` file on
+  disk with one of their slugs is ignored.
+- The PACKS page shows them as **Built in**, also when a store catalog lists
+  the same slug (nothing to download).
+- `ChordEnginePackTests` case 10 checks that the embedded bytes equal the
+  files, that all five load and validate, and the rules above; the editor
+  tests select a built-in pack preset while signed out and play it.
+
 ## Pack format (`chordengine-pack`, formatVersion 1)
 
 One UTF-8 JSON document, at most **256 KiB**:
