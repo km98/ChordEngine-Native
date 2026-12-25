@@ -63,7 +63,7 @@ void MusicProdAuthService::logout(const std::string& token, Callback callback)
     auto body = platform::Json::object();
     body.set("action", "logout");
     body.set("token", token);
-    post(body, std::move(callback));
+    post(body, std::move(callback), true);
 }
 
 void MusicProdAuthService::activateLicense(const std::string& token,
@@ -91,10 +91,10 @@ void MusicProdAuthService::activateLicense(const std::string& token,
         body.set("platform", platformName);
     if (!pluginVersion.empty())
         body.set("plugin_version", pluginVersion);
-    post(body, std::move(callback));
+    post(body, std::move(callback), true);
 }
 
-void MusicProdAuthService::post(const platform::Json& body, Callback callback)
+void MusicProdAuthService::post(const platform::Json& body, Callback callback, bool finishWhenClosing)
 {
     platform::HttpRequest request;
     request.method = "POST";
@@ -103,6 +103,7 @@ void MusicProdAuthService::post(const platform::Json& body, Callback callback)
     request.body = body.dump();
     request.connectTimeoutMs = connectionTimeoutMs;
     request.totalTimeoutMs = 2 * connectionTimeoutMs;
+    request.finishWhenClosing = finishWhenClosing;
 
     worker_.post(
         [request = std::move(request), callback = std::move(callback)]

@@ -317,7 +317,13 @@ public:
                    : kResultFalse;
     }
 
-    tresult PLUGIN_API setActive(TBool) override { return kResultOk; }
+    tresult PLUGIN_API setActive(TBool state) override
+    {
+        // Key releases may be lost while the plug-in is off.
+        if (!state)
+            processor_.endNotesAtNextBlock();
+        return kResultOk;
+    }
 
     // ---- IAudioProcessor ------------------------------------------------------------------
     tresult PLUGIN_API setBusArrangements(SpeakerArrangement*, int32 numIns, SpeakerArrangement* outs, int32 numOuts) override
@@ -903,7 +909,17 @@ CHORDENGINE_VST3_EXPORT IPluginFactory* PLUGIN_API GetPluginFactory()
 CHORDENGINE_VST3_EXPORT bool bundleEntry(CFBundleRef) { return true; }
 CHORDENGINE_VST3_EXPORT bool bundleExit() { return true; }
 #else
-CHORDENGINE_VST3_EXPORT bool InitDll() { return true; }
-CHORDENGINE_VST3_EXPORT bool ExitDll() { return true; }
+static int moduleUsers = 0; // a host may load the same DLL more than once
+CHORDENGINE_VST3_EXPORT bool InitDll()
+{
+    ++moduleUsers;
+    return true;
+}
+CHORDENGINE_VST3_EXPORT bool ExitDll()
+{
+    if (moduleUsers > 0 && --moduleUsers == 0)
+        chordengine::platform::releaseMainThread();
+    return true;
+}
 #endif
 }

@@ -9,6 +9,7 @@
 #include "Platform/Platform.h"
 #include "PluginProcessor.h"
 #include "UI/EditorHost.h"
+#include "UI/EditorWidgets.h"
 #include "Updates/UpdateTransport.h"
 
 #include <algorithm>
@@ -149,6 +150,22 @@ int main()
             check(ui::pressEditorPiano(editor, cSharp) == 61, "piano: black keys are hit first");
             ui::releaseEditorPiano(editor);
             runBlock(processor);
+            {
+                // The mouse is taken away while a key is down (0.6.2; on
+                // Windows another window can do that): the chord ends.
+                ui::Piano piano(processor);
+                piano.pressNote(60);
+                check(count(runBlock(processor), true) == 4, "piano: C4 is held");
+                ui::Widget& widget = piano;
+                widget.mouseCancelled();
+                check(piano.heldNote() < 0 && count(runBlock(processor), false) == 4,
+                      "piano: a cancelled press releases the key and its chord");
+                int clicks = 0;
+                ui::PillButton button("test-button", "Test", 14.0f, 28.0f, 12.0f);
+                button.onClick = [&clicks] { ++clicks; };
+                button.mouseCancelled();
+                check(clicks == 0, "a button's cancelled press is not a click");
+            }
 
             // Preset previous / next and the selector.
             const auto preset = processor.configurationSnapshot().preset;

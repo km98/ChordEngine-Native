@@ -213,6 +213,9 @@ FileLock::~FileLock()
 HttpResponse httpRequest(const HttpRequest& request)
 {
     HttpResponse response;
+    CancelSignal* const signal = request.finishWhenClosing ? nullptr : currentCancelSignal();
+    if (signal != nullptr && signal->cancelled())
+        return response;
     @autoreleasepool
     {
         NSURL* url = [NSURL URLWithString:[NSString stringWithUTF8String:request.url.c_str()]];
@@ -253,6 +256,7 @@ HttpResponse httpRequest(const HttpRequest& request)
             dispatch_semaphore_signal(done);
         }];
         [task resume];
+        const CancelSignal::Scope stopTask(signal, [task] { [task cancel]; });
         const auto waitNs = static_cast<int64_t>(request.totalTimeoutMs + 2000) * NSEC_PER_MSEC;
         if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, waitNs)) != 0)
         {
@@ -261,6 +265,8 @@ HttpResponse httpRequest(const HttpRequest& request)
             response.timedOut = true;
         }
         [session finishTasksAndInvalidate];
+        if (signal != nullptr && signal->cancelled())
+            return {};
 
         if (failure != nil && failure.code == NSURLErrorTimedOut)
             response.timedOut = true;
@@ -282,6 +288,8 @@ HttpResponse httpRequest(const HttpRequest& request)
 
 // ---- threads ------------------------------------------------------------------
 void initialiseMainThread() {}
+void releaseMainThread() {}
+void keepModuleLoaded() noexcept {}
 
 bool isMainThread() noexcept
 {

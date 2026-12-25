@@ -14,6 +14,7 @@
 //               sustain through the CC parameter holds the chord; real-time
 //               safe (RtProbe) when the probe is injected
 //   bypass      switching it on or off with a chord held leaves no note on
+//   off and on  a key released while the plug-in is off leaves no note on
 //   dirty       a setting changed in the editor reaches IComponentHandler2
 // =============================================================================
 #import <AppKit/AppKit.h>
@@ -385,6 +386,27 @@ int main(int argc, const char* argv[])
             check(run(-1.0, -1, false) == 0, "bypass through the controller ends the chord too");
             controller->setParamNormalized(0x62797073, 0.0);
             run(-1.0, 60, false);
+
+            // ---- switched off and on with a chord held (0.6.2) ------------------------------
+            for (const bool setupBetween : { false, true })
+            {
+                const std::string what = setupBetween ? "off, setupProcessing and on: " : "off and on: ";
+                check(run(-1.0, 60, true) == 4, what + "a chord is held");
+                processor->setProcessing(false);
+                component->setActive(false);
+                if (setupBetween)
+                    processor->setupProcessing(setup);
+                component->setActive(true);
+                processor->setProcessing(true);
+                check(run(-1.0, -1, false) == 0, what + "every chord note gets its note-off");
+                run(-1.0, 60, false);
+                check(run(-1.0, 60, true) == 4 && run(-1.0, 60, false) == 0, what + "then chords play and end");
+            }
+            check(run(-1.0, 60, true) == 4, "a chord is held");
+            processor->setProcessing(false);
+            processor->setProcessing(true);
+            check(run(-1.0, -1, false) == 4, "a pause in processing keeps the chord of a held key");
+            check(run(-1.0, 60, false) == 0, "and its release ends it");
         }
 
         // ---- a change in the editor marks the project as changed (0.6.2) ------------------------

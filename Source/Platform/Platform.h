@@ -74,6 +74,9 @@ struct HttpRequest
     int totalTimeoutMs = 30000;       // the whole exchange, body included
     std::size_t maxResponseBytes = 8u << 20;
     int maxRedirects = 5;
+    // Closing the plug-in stops a running request (see WorkerQueue). Set this
+    // for one the user asked for and the server must still get.
+    bool finishWhenClosing = false;
 };
 
 struct HttpResponse
@@ -94,16 +97,60 @@ HttpResponse httpRequest(const HttpRequest& request);
 // on Windows the format adapter calls this from the host's UI thread before
 // anything is queued, so main-thread jobs and timers run there.
 void initialiseMainThread();
+// Windows: undoes that before the DLL is unloaded, so nothing is left behind
+// that points into it. Does nothing while a timer still runs (an instance
+// lives); initialiseMainThread() may follow again.
+void releaseMainThread();
+// Windows: the plug-in's DLL stays loaded until the host quits, because a
+// thread of ours may still be running in it. macOS never unloads this code.
+void keepModuleLoaded() noexcept;
 bool isMainThread() noexcept;
 // Queues `job` on the main thread (the host's message thread).
 void callOnMainThread(std::function<void()> job);
 // Test helper: runs the main loop for up to `ms`, delivering queued jobs.
 void runMainLoopFor(int ms);
 
+// Stops the blocking calls of a job from another thread.
+class CancelSignal
+{
+public:
+    // Runs the handler of the call now blocking, if any. Final.
+    void cancel();
+    bool cancelled() const;
+    // Waits `ms`; false at once when cancelled.
+    bool pause(int ms);
+
+    // While it exists, cancel() runs `stop` (at once when cancelled already).
+    // `stop` never runs after the scope has ended. `signal` may be null.
+    class Scope
+    {
+    public:
+        Scope(CancelSignal* signal, std::function<void()> stop);
+        ~Scope();
+        Scope(const Scope&) = delete;
+        Scope& operator=(const Scope&) = delete;
+
+    private:
+        CancelSignal* signal_;
+    };
+
+private:
+    mutable std::mutex mutex_;
+    std::condition_variable changed_;
+    bool cancelled_ = false;
+    std::function<void()> stop_;
+};
+// The signal of the WorkerQueue job running on this thread; null elsewhere.
+CancelSignal* currentCancelSignal() noexcept;
+// Waits inside a job; false when the job should end because its queue is going.
+bool pauseJob(int ms);
+
 // One background worker running jobs in order. Destroying the queue drops
-// pending jobs and waits up to `shutdownWaitMs` for the running one; a job
-// still running after that is left to finish on its own (it must therefore
-// not reference the queue's owner except through a weak token).
+// pending jobs and stops the running one's HTTP request, so the job ends
+// within milliseconds and closing never waits for the network. Should it not
+// end, it is left alone after `shutdownWaitMs` and the plug-in stays loaded
+// for it (a job must therefore not reference the queue's owner except through
+// a weak token).
 class WorkerQueue
 {
 public:

@@ -78,6 +78,23 @@ std::mutex timerMutex;
 std::map<UINT_PTR, std::weak_ptr<std::function<void()>>> timers;
 UINT_PTR nextTimerId = 1;
 
+// The module this code is in (the plug-in's DLL, or a test program).
+HMODULE thisModule()
+{
+    HMODULE module = nullptr;
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                       reinterpret_cast<LPCWSTR>(&mainThreadId), &module);
+    return module;
+}
+
+// Never the name of another ChordEngine in this process, nor of one that was
+// unloaded: Windows would run that one's window procedure.
+const std::wstring& dispatcherClassName()
+{
+    static const std::wstring name = L"ChordEngineDispatcher_" + widen(randomHex(8));
+    return name;
+}
+
 LRESULT CALLBACK dispatcherProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
 {
     if (message == kJobMessage)
@@ -109,13 +126,13 @@ HWND ensureDispatcher()
 {
     if (auto existing = dispatcher.load())
         return existing;
-    static const wchar_t* className = L"ChordEngineDispatcher";
     WNDCLASSW windowClass {};
     windowClass.lpfnWndProc = dispatcherProc;
-    windowClass.hInstance = GetModuleHandleW(nullptr);
-    windowClass.lpszClassName = className;
+    windowClass.hInstance = thisModule();
+    windowClass.lpszClassName = dispatcherClassName().c_str();
     RegisterClassW(&windowClass); // fails harmlessly when already registered
-    HWND window = CreateWindowExW(0, className, L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, windowClass.hInstance, nullptr);
+    HWND window = CreateWindowExW(0, windowClass.lpszClassName, L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr,
+                                  windowClass.hInstance, nullptr);
     mainThreadId = GetCurrentThreadId();
     std::vector<std::function<void()>*> pending;
     {
@@ -283,6 +300,10 @@ FileLock::~FileLock()
 HttpResponse httpRequest(const HttpRequest& request)
 {
     HttpResponse response;
+    CancelSignal* const signal = request.finishWhenClosing ? nullptr : currentCancelSignal();
+    const auto cancelled = [signal] { return signal != nullptr && signal->cancelled(); };
+    if (cancelled())
+        return response;
     const auto url = widen(request.url);
     URL_COMPONENTS parts {};
     parts.dwStructSize = sizeof(parts);
@@ -311,6 +332,15 @@ HttpResponse httpRequest(const HttpRequest& request)
         : nullptr;
     if (handle != nullptr)
     {
+        // Closing the request handle ends the call that waits on it. Whoever
+        // takes it out of `open` closes it, so it is closed once.
+        std::atomic<HINTERNET> open { handle };
+        const auto close = [&open]
+        {
+            if (HINTERNET taken = open.exchange(nullptr))
+                WinHttpCloseHandle(taken);
+        };
+        const CancelSignal::Scope stopRequest(signal, close);
         DWORD policy = request.maxRedirects == 0 ? WINHTTP_OPTION_REDIRECT_POLICY_NEVER
                                                  : WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
         WinHttpSetOption(handle, WINHTTP_OPTION_REDIRECT_POLICY, &policy, sizeof(policy));
@@ -323,17 +353,17 @@ HttpResponse httpRequest(const HttpRequest& request)
         for (const auto& [name, value] : request.headers)
             headers += widen(name) + L": " + widen(value) + L"\r\n";
         const auto started = millisecondCounterHiRes();
-        if (WinHttpSendRequest(handle, headers.empty() ? WINHTTP_NO_ADDITIONAL_HEADERS : headers.c_str(),
+        if (!cancelled() && WinHttpSendRequest(handle, headers.empty() ? WINHTTP_NO_ADDITIONAL_HEADERS : headers.c_str(),
                                static_cast<DWORD>(-1L), const_cast<char*>(request.body.data()),
                                static_cast<DWORD>(request.body.size()), static_cast<DWORD>(request.body.size()), 0)
-            && WinHttpReceiveResponse(handle, nullptr))
+            && !cancelled() && WinHttpReceiveResponse(handle, nullptr))
         {
             DWORD status = 0, size = sizeof(status);
             WinHttpQueryHeaders(handle, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX,
                                 &status, &size, WINHTTP_NO_HEADER_INDEX);
             response.transportOk = true;
             response.status = static_cast<int>(status);
-            for (;;)
+            while (!cancelled())
             {
                 if (millisecondCounterHiRes() - started > request.totalTimeoutMs)
                 {
@@ -358,18 +388,59 @@ HttpResponse httpRequest(const HttpRequest& request)
         }
         else if (GetLastError() == ERROR_WINHTTP_TIMEOUT)
             response.timedOut = true;
-        WinHttpCloseHandle(handle);
+        close();
     }
     if (connection != nullptr)
         WinHttpCloseHandle(connection);
     WinHttpCloseHandle(session);
-    return response;
+    return cancelled() ? HttpResponse {} : response;
 }
 
 // ---- threads ----------------------------------------------------------------------
 void initialiseMainThread()
 {
     ensureDispatcher();
+}
+
+void releaseMainThread()
+{
+    const HWND window = dispatcher.load();
+    if (window == nullptr)
+        return;
+    {
+        std::lock_guard<std::mutex> lock(timerMutex);
+        if (!timers.empty())
+            return;
+    }
+    if (GetCurrentThreadId() != mainThreadId)
+    {
+        keepModuleLoaded(); // only its own thread can destroy the window
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lock(pendingMutex);
+        dispatcher = nullptr;
+    }
+    // Jobs still in the message queue go unrun: their owners are gone.
+    MSG message {};
+    while (PeekMessageW(&message, window, kJobMessage, kJobMessage, PM_REMOVE))
+    {
+        if (message.message == WM_QUIT) // comes through any filter; it is the host's
+        {
+            PostQuitMessage(static_cast<int>(message.wParam));
+            break;
+        }
+        delete reinterpret_cast<std::function<void()>*>(message.lParam);
+    }
+    DestroyWindow(window);
+    UnregisterClassW(dispatcherClassName().c_str(), thisModule());
+}
+
+void keepModuleLoaded() noexcept
+{
+    HMODULE module = nullptr;
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+                       reinterpret_cast<LPCWSTR>(&mainThreadId), &module);
 }
 
 bool isMainThread() noexcept

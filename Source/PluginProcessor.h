@@ -86,6 +86,10 @@ public:
     void processBlockBypassed(const chordengine::audio::AudioBlock& audio,
                               chordengine::midi::MidiEventList& midi) noexcept;
 
+    // The host switched the plug-in off: the next block ends every chord that
+    // was sounding (note-offs in `midi`) and starts silent. Any thread.
+    void endNotesAtNextBlock() noexcept { endNotesRequested_.store(true, std::memory_order_release); }
+
     static constexpr std::size_t midiEventCapacity = 4096;
 
     bool acceptsMidi() const noexcept { return true; }
@@ -290,6 +294,10 @@ private:
     // Audio thread: ends every generated note, adding its note-off to `output`.
     void releaseGeneratedNotes(chordengine::midi::MidiEventList& output) noexcept;
     void clearOutputNoteStates() noexcept;
+    // prepareToPlay / releaseResources forget what is sounding; its note-offs
+    // go out with the next block (endInterruptedNotes, audio thread).
+    void rememberSoundingNotes() noexcept;
+    void endInterruptedNotes(chordengine::midi::MidiEventList& output) noexcept;
     void updateConfigurationField(std::uint64_t mask, std::uint64_t value) noexcept;
     struct RecorderMidiEvent
     {
@@ -351,6 +359,10 @@ private:
     std::atomic<int> uiMidiWrite_ { 0 };
     std::atomic<int> uiMidiRead_ { 0 };
     void pushUiEvent(const UiMidiEvent& event) noexcept;
+    // Message thread: the keys whose note-on is queued or was delivered, and
+    // whose note-off therefore has a slot kept free.
+    std::array<std::bitset<128>, 16> uiNotesDown_ {};
+    int uiNotesDownCount_ = 0;
     // The current block's transport (audio thread).
     HostTransport transport_ {};
     // Preallocated in prepareToPlay: the block's output events.
@@ -379,6 +391,9 @@ private:
     // passed through and are still on (bit n = note n, per channel).
     bool wasBypassed_ = false;
     std::array<std::bitset<128>, 16> passedThroughNotes_ {};
+    // Notes that were sounding when the host stopped or restarted processing.
+    std::array<std::bitset<128>, 16> interruptedNotes_ {};
+    std::atomic<bool> endNotesRequested_ { false };
     static_assert(std::atomic<std::uint64_t>::is_always_lock_free,
                   "The MIDI-thread configuration snapshot must be lock-free");
     static_assert(std::atomic<bool>::is_always_lock_free,

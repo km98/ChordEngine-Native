@@ -136,6 +136,8 @@ private:
     Widget* widgetAt(Point editorPoint) const;
     void setHover(Widget* widget, Point editorPoint);
     void endCapture(bool deliverUp, Point editorPoint);
+    // The mouse belongs to something else now: the press ends without a click.
+    void cancelCapture();
     void updateTooltip();
 
     struct Item
@@ -525,9 +527,7 @@ bool WinEditor::startFileDrag(Widget&, const MouseEvent&, const std::filesystem:
                               std::function<void(int)> onEnded)
 {
     // DoDragDrop runs its own loop and owns the mouse until the drop.
-    capture_ = nullptr;
-    if (GetCapture() == window_)
-        ReleaseCapture();
+    cancelCapture();
     return startFileDragWin(file, std::move(onEnded));
 }
 
@@ -805,7 +805,19 @@ void WinEditor::endCapture(bool deliverUp, Point p)
     widget->pressed = false;
     if (deliverUp)
         widget->mouseUp(eventFor(*widget, p));
+    else
+        widget->mouseCancelled();
     invalidate();
+}
+
+void WinEditor::cancelCapture()
+{
+    Widget* widget = capture_;
+    capture_ = nullptr;
+    if (GetCapture() == window_)
+        ReleaseCapture();
+    if (widget != nullptr)
+        widget->mouseCancelled();
 }
 
 int WinEditor::showMenu(Widget& widget, const std::vector<MenuEntry>& entries, Point at)
@@ -824,9 +836,7 @@ int WinEditor::showMenu(Widget& widget, const std::vector<MenuEntry>& entries, P
                         st::widen(entry.text).c_str());
     }
     // The menu owns the mouse from here; the press that opened it is over.
-    capture_ = nullptr;
-    if (GetCapture() == window_)
-        ReleaseCapture();
+    cancelCapture();
     const Point origin = originOf(widget);
     POINT position { static_cast<LONG>(std::lround((origin.x + at.x) * scale_)),
                      static_cast<LONG>(std::lround((origin.y + at.y) * scale_)) };
@@ -905,6 +915,8 @@ LRESULT WinEditor::handle(UINT message, WPARAM wParam, LPARAM lParam)
             const Point p = toPoints(lParam);
             Widget* widget = widgetAt(p);
             setHover(widget, p);
+            if (capture_ != nullptr)
+                endCapture(false, {}); // its button-up never came
             if (widget == nullptr)
                 return 0;
             capture_ = widget;
@@ -913,10 +925,7 @@ LRESULT WinEditor::handle(UINT message, WPARAM wParam, LPARAM lParam)
             widget->mouseDown(eventFor(*widget, p));
             // A menu or a drag may have taken the mouse (and ended the press).
             if (capture_ == widget && GetCapture() != window_)
-            {
-                capture_ = nullptr;
-                widget->pressed = false;
-            }
+                endCapture(false, {});
             invalidate();
             return 0;
         }
@@ -1001,13 +1010,17 @@ LRESULT WinEditor::handle(UINT message, WPARAM wParam, LPARAM lParam)
             // The host destroyed the parent first: forget the handle (it may be
             // reused) and every device object.
             const HWND window = window_;
-            if (capture_ != nullptr)
-                capture_->pressed = false;
+            Widget* pressedWidget = capture_;
             capture_ = nullptr;
             hover_ = nullptr;
             releaseTarget();
             tooltip_ = nullptr;
             window_ = nullptr;
+            if (pressedWidget != nullptr)
+            {
+                pressedWidget->pressed = false;
+                pressedWidget->mouseCancelled();
+            }
             SetWindowLongPtrW(window, GWLP_USERDATA, 0);
             return DefWindowProcW(window, message, wParam, lParam);
         }

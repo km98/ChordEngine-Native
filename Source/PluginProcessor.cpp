@@ -858,6 +858,34 @@ void ChordEngineAudioProcessor::clearOutputNoteStates() noexcept
     activeOutputNoteCount_.store(0, std::memory_order_relaxed);
 }
 
+void ChordEngineAudioProcessor::rememberSoundingNotes() noexcept
+{
+    for (std::size_t channel = 0; channel < interruptedNotes_.size(); ++channel)
+        for (std::size_t note = 0; note < 128; ++note)
+            if (outputNoteOwners_[channel][note].load(std::memory_order_relaxed) > 0)
+                interruptedNotes_[channel].set(note);
+}
+
+void ChordEngineAudioProcessor::endInterruptedNotes(chordengine::midi::MidiEventList& output) noexcept
+{
+    if (endNotesRequested_.exchange(false, std::memory_order_acq_rel))
+    {
+        releaseGeneratedNotes(output);
+        internalSynth_.reset();
+    }
+    for (std::size_t channel = 0; channel < interruptedNotes_.size(); ++channel)
+    {
+        auto& notes = interruptedNotes_[channel];
+        if (notes.none())
+            continue;
+        for (std::size_t note = 0; note < 128; ++note)
+            if (notes.test(note))
+                output.add(chordengine::midi::MidiEvent::noteOff(0, static_cast<int>(channel) + 1,
+                                                                 static_cast<int>(note)));
+        notes.reset();
+    }
+}
+
 void ChordEngineAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
 {
     internalSynth_.prepare(sampleRate > 0.0 ? sampleRate : 44100.0, std::max(1, samplesPerBlock));
@@ -871,6 +899,7 @@ void ChordEngineAudioProcessor::prepareToPlay(double sampleRate, int samplesPerB
     hostArmedTake_ = false;
     recorderSampleRate_ = sampleRate > 0.0 ? sampleRate : 44100.0;
     processedSampleCount_.store(0, std::memory_order_relaxed);
+    rememberSoundingNotes();
     tracker_.reset();
     core_.reset();
     uiMidiRead_.store(uiMidiWrite_.load(std::memory_order_acquire), std::memory_order_release);
@@ -893,6 +922,7 @@ void ChordEngineAudioProcessor::prepareToPlay(double sampleRate, int samplesPerB
 void ChordEngineAudioProcessor::releaseResources()
 {
     resetRecorderForPlaybackBoundary();
+    rememberSoundingNotes();
     tracker_.reset();
     core_.reset();
     clearOutputNoteStates();
@@ -919,10 +949,20 @@ void ChordEngineAudioProcessor::releaseResources()
 // entry points on the audio path and they are lock-free.
 void ChordEngineAudioProcessor::pushUiEvent(const UiMidiEvent& event) noexcept
 {
+    // The queue fills up when the host does not process. A press is then
+    // dropped, but never the release of a press that was taken: every key that
+    // is down keeps a slot free for it.
     const auto write = uiMidiWrite_.load(std::memory_order_relaxed);
     const auto next = (write + 1) % uiMidiQueueCapacity;
-    if (next == uiMidiRead_.load(std::memory_order_acquire))
-        return; // full: the key event is dropped, as the 0.5 FIFO did
+    const int used = (write - uiMidiRead_.load(std::memory_order_acquire) + uiMidiQueueCapacity) % uiMidiQueueCapacity;
+    const int room = uiMidiQueueCapacity - 1 - used;
+    auto& down = uiNotesDown_[static_cast<std::size_t>(event.channel - 1)];
+    const bool wasDown = down.test(event.note);
+    const int downAfter = uiNotesDownCount_ + (event.noteOn ? 1 : 0) - (wasDown ? 1 : 0);
+    if (room < 1 + downAfter)
+        return;
+    down.set(event.note, event.noteOn);
+    uiNotesDownCount_ = downAfter;
     uiMidiEvents_[static_cast<std::size_t>(write)] = event;
     uiMidiWrite_.store(next, std::memory_order_release);
 }
@@ -976,6 +1016,7 @@ void ChordEngineAudioProcessor::processBlock(const chordengine::audio::AudioBloc
     drainUiMidi(midi);
     auto& output = blockOutput_;
     output.clear();
+    endInterruptedNotes(output);
     if (wasBypassed_)
     {
         // Bypass was switched off: from here a key release belongs to a chord,
@@ -1094,6 +1135,7 @@ void ChordEngineAudioProcessor::processBlockBypassed(const chordengine::audio::A
     const chordengine::audio::ScopedNoDenormals noDenormals;
     auto& output = blockOutput_;
     output.clear();
+    endInterruptedNotes(output);
     if (!wasBypassed_)
     {
         wasBypassed_ = true;

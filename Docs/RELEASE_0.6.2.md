@@ -19,6 +19,17 @@ Saved projects, presets and settings open as before.
   longer, and if you reach the limit, everything up to that point is kept.
 - When you change a setting in the ChordEngine window, ChordEngine now tells
   your DAW that the project has changed.
+- A chord no longer keeps sounding when your DAW switches ChordEngine off and
+  on, or resets it, while you play.
+- The keys on the ChordEngine keyboard no longer leave a chord hanging when you
+  click them many times while the DAW's audio is off.
+- Closing the ChordEngine window, or a project with several ChordEngines, no
+  longer freezes the DAW when the internet connection does not answer.
+- Audio Unit: notes no longer get lost in a DAW that sends MIDI and audio from
+  different threads.
+- Windows: a key held with the mouse on the ChordEngine keyboard is released
+  when another window takes over.
+- Windows: safer when a DAW unloads ChordEngine and loads it again.
 
 ## Notes for the build
 
@@ -31,4 +42,16 @@ Saved projects, presets and settings open as before.
 - "Project changed" is `IComponentHandler2::setDirty` in the VST3 and a
   `ClassInfo` property change in the Audio Units. How each DAW shows it has to
   be checked once in each DAW.
+- AU `Reset` keeps what ends a chord (note-offs, pedal up, all notes off) and
+  drops the rest of the waiting MIDI. A chord whose key is still held goes on,
+  because hosts may reset at the start of playback.
+- When the host stops or restarts processing (AU Initialize / Uninitialize,
+  VST3 `setActive(false)` / `setupProcessing`), the note-offs of the sounding
+  chords go out with the first block afterwards. VST3 `setProcessing(false)`
+  alone changes nothing: the key release still arrives after it.
+- `WorkerQueue` stops its running HTTP request when it is destroyed. Only a
+  sign-out and a licence activation still get up to 3 seconds to reach the
+  server. Should a job not end, the Windows DLL stays loaded for it.
+- The Windows dispatcher window has a class name of its own per loaded DLL, and
+  `ExitDll` removes window and class.
 - The Windows build of these changes has to be compiled and tested on Windows.

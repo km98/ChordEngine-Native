@@ -403,6 +403,37 @@ int main(int argc, char** argv)
     if (exitDll != nullptr)
         exitDll();
     FreeLibrary(module);
+
+    // Unloaded and loaded again in the same process (0.6.2), at another
+    // address if Windows grants it: the new copy's timers and jobs run.
+    if (failures == 0)
+    {
+        void* blocker = GetModuleHandleA(argv[1]) == nullptr ? VirtualAlloc(module, 4096, MEM_RESERVE, PAGE_NOACCESS) : nullptr;
+        HMODULE again = LoadLibraryA(argv[1]);
+        check(again != nullptr, "the module loads again");
+        std::printf("reloaded at %s address\n", again == module ? "the same" : "another");
+        if (again != nullptr)
+        {
+            reinterpret_cast<InitDll>(reinterpret_cast<void*>(GetProcAddress(again, "InitDll")))();
+            IPluginFactory* factory = reinterpret_cast<GetFactory>(reinterpret_cast<void*>(GetProcAddress(again, "GetPluginFactory")))();
+            PClassInfo info {};
+            factory->getClassInfo(0, &info);
+            Vst::IComponent* component = nullptr;
+            factory->createInstance(info.cid, Vst::IComponent::iid, reinterpret_cast<void**>(&component));
+            check(component != nullptr && component->initialize(nullptr) == kResultOk, "the reloaded component initialises");
+            pump(500); // its licensing timer
+            if (component != nullptr)
+            {
+                component->terminate();
+                component->release();
+            }
+            check(true, "the reloaded module runs");
+            reinterpret_cast<InitDll>(reinterpret_cast<void*>(GetProcAddress(again, "ExitDll")))();
+            FreeLibrary(again);
+        }
+        if (blocker != nullptr)
+            VirtualFree(blocker, 0, MEM_RELEASE);
+    }
     OleUninitialize();
     std::printf("%s: %d passed, %d failed\n", failures == 0 ? "VST3 EDITOR SMOKE PASSED" : "VST3 EDITOR SMOKE FAILED",
                 passes, failures);

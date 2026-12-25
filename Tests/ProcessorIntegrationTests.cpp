@@ -8,6 +8,7 @@
 #include "MidiTestSupport.h"
 #include "ProcessorTestSupport.h"
 #include "Core/ChordEngineCore.h"
+#include "MIDI/MidiInputQueue.h"
 #include "MIDI/MidiNoteTracker.h"
 #include "Platform/Text.h"
 
@@ -15,9 +16,12 @@
 #include <map>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdlib>
+#include <functional>
 #include <iostream>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace
@@ -1398,7 +1402,155 @@ int main()
         casePassed();
     }
 
-    constexpr int expectedCaseCount = 27;
+    // 28. The host stops or restarts processing with a chord held, and the key
+    // release never arrives (0.6.2): the next block sends the note-offs, once.
+    {
+        using namespace chordengine::test;
+        const std::vector<std::pair<const char*, std::function<void(ChordEngineAudioProcessor&)>>> stops {
+            { "release and prepare", [](auto& p) { p.releaseResources(); p.prepareToPlay(48000.0, 512); } },
+            { "prepare only", [](auto& p) { p.prepareToPlay(44100.0, 512); } },
+            { "off and on", [](auto& p) { p.endNotesAtNextBlock(); } },
+            { "off, prepare and on", [](auto& p) { p.endNotesAtNextBlock(); p.prepareToPlay(48000.0, 512); } },
+        };
+        for (const auto& [name, stop] : stops)
+            for (const bool bypassed : { false, true })
+            {
+                const std::string what = std::string("host stop, ") + name + (bypassed ? ", then bypassed: " : ": ");
+                ChordEngineAudioProcessor processor(true, true);
+                processor.prepareToPlay(48000.0, 512);
+                AudioBuffer localAudio(2, 512);
+                std::map<int, int> sounding;
+                int releases = 0;
+                const auto run = [&](std::initializer_list<MidiEvent> input, bool bypass = false)
+                {
+                    auto midi = events(input);
+                    bypass ? processor.processBlockBypassed(localAudio.block(), midi)
+                           : processor.processBlock(localAudio.block(), midi);
+                    int count = 0;
+                    for (const auto& event : midi)
+                    {
+                        if (event.isNoteOn() || event.isNoteOff())
+                            sounding[event.noteNumber()] = event.isNoteOn();
+                        releases += event.isNoteOff();
+                    }
+                    for (const auto& note : sounding)
+                        count += note.second;
+                    return count;
+                };
+                require(run({ controller(1, 64, 127), noteOn(1, 60, 100), noteOn(1, 62, 100) }) > 4,
+                        what + "two chords sound");
+                stop(processor);
+                require(run({}, bypassed) == 0, what + "every note is released");
+                require(localAudio.getMagnitude(0, 0, 512) == 0.0f, what + "the internal sound is silent");
+                const int once = releases;
+                run({}, bypassed);
+                require(releases == once, what + "each note-off is sent once");
+                run({}); // bypass off again
+                require(run({ noteOn(1, 60, 100) }) == 4 && run({ noteOff(1, 60) }) == 0,
+                        what + "then chords play and end as before");
+            }
+        casePassed();
+    }
+
+    // 29. The on-screen piano while the host does not process (0.6.2): however
+    // often it is clicked, no chord hangs when processing starts again.
+    {
+        using namespace chordengine::test;
+        for (const int clicks : { 1, 31, 32, 33, 200 })
+            for (const bool keyHeld : { false, true })
+            {
+                ChordEngineAudioProcessor processor;
+                processor.prepareToPlay(48000.0, 64);
+                AudioBuffer localAudio(2, 64);
+                std::map<int, int> sounding;
+                const auto run = [&]
+                {
+                    auto midi = events({});
+                    processor.processBlock(localAudio.block(), midi);
+                    for (const auto& event : midi)
+                        sounding[event.noteNumber()] = event.isNoteOn();
+                    int count = 0;
+                    for (const auto& note : sounding)
+                        count += note.second;
+                    return count;
+                };
+                if (keyHeld)
+                    processor.pushUiNoteOn(1, 48, 100);
+                for (int click = 0; click < clicks; ++click)
+                {
+                    processor.pushUiNoteOn(1, 60 + click % 5, 100);
+                    processor.pushUiNoteOff(1, 60 + click % 5);
+                }
+                if (keyHeld)
+                    processor.pushUiNoteOff(1, 48);
+                const std::string what = "piano queue, " + str(clicks) + (keyHeld ? " clicks and a held key: " : " clicks: ");
+                require(run() == 0 && processor.activeTriggerCount() == 0, what + "nothing hangs");
+                processor.pushUiNoteOn(1, 60, 100);
+                require(run() == 4, what + "the next click plays");
+                processor.pushUiNoteOff(1, 60);
+                require(run() == 0, what + "and ends");
+            }
+        casePassed();
+    }
+
+    // 30. The Audio Unit's MIDI queue (0.6.2): no event is lost when the host
+    // sends from other threads than the rendering one, and a reset keeps what
+    // would end a chord.
+    {
+        using namespace chordengine::test;
+        chordengine::midi::MidiInputQueue<1024> queue;
+        std::vector<MidiEvent> taken;
+        const auto take = [&taken](const MidiEvent& event) { taken.push_back(event); };
+        queue.push(noteOn(1, 60, 100));
+        queue.push(noteOff(1, 62));
+        queue.push(controller(1, 64, 127));
+        queue.push(controller(1, 64, 0));
+        queue.push(controller(1, 1, 5));
+        queue.push(controller(1, 123, 0));
+        queue.keepOnlyReleases();
+        queue.push(noteOn(1, 64, 100));
+        queue.drain(take);
+        require(taken.size() == 4 && taken[0].isNoteOff() && taken[1].isSustainPedal() && taken[1].controllerValue() == 0
+                    && taken[2].isAllNotesOff() && taken[3].isNoteOn() && taken[3].noteNumber() == 64,
+                "midi queue: a reset keeps the releases and what comes after it");
+        for (int index = 0; index < 1024; ++index)
+            require(queue.push(noteOff(1, index % 128)), "midi queue: takes 1024 events");
+        require(!queue.push(noteOff(1, 1)), "midi queue: then it is full");
+        queue.clear();
+        taken.clear();
+        queue.drain(take);
+        require(taken.empty() && queue.push(noteOn(1, 60, 1)), "midi queue: clear empties it");
+        queue.clear();
+
+        constexpr int perThread = 100000;
+        std::array<int, 2> next {}; // the next value expected from each sender
+        std::vector<std::thread> senders;
+        std::atomic<int> sending { 2 };
+        for (int channel = 1; channel <= 2; ++channel)
+            senders.emplace_back([&queue, &sending, channel]
+            {
+                for (int index = 0; index < perThread; ++index)
+                    while (!queue.push(noteOn(channel, index % 128, 1 + (index / 128) % 127)))
+                        std::this_thread::yield();
+                --sending;
+            });
+        bool ordered = true;
+        const auto count = [&](const MidiEvent& event)
+        {
+            const int index = next[static_cast<std::size_t>(event.channel() - 1)]++;
+            ordered = ordered && event.noteNumber() == index % 128 && event.velocity() == 1 + (index / 128) % 127;
+        };
+        while (sending.load() > 0)
+            queue.drain(count);
+        for (auto& sender : senders)
+            sender.join();
+        queue.drain(count);
+        require(ordered && next[0] == perThread && next[1] == perThread,
+                "midi queue: every event of both threads arrives, in order: " + str(next[0]) + " + " + str(next[1]));
+        casePassed();
+    }
+
+    constexpr int expectedCaseCount = 30;
     require(casesPassed == expectedCaseCount,
             "every integration case must run: expected "
                 + str(expectedCaseCount) + ", executed "

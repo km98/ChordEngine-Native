@@ -18,6 +18,8 @@
 //                through kAudioUnitProperty_MIDIOutputCallback, audio finite
 //   state        ClassInfo round trip into a second instance; legacy fixtures
 //   new instance the instrument starts with its sound on, the MIDI FX with it off
+//   interrupted  a key released just before a reset, processing stopped with a
+//                chord held, MIDI sent from another thread: no note hangs
 //   editor       a setting changed in the Cocoa view is announced to the host
 //
 // --describe prints everything as JSON (used to compare 0.5.1 and the
@@ -31,9 +33,11 @@
 #import <Foundation/Foundation.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace
@@ -225,6 +229,92 @@ bool renderNote(AudioUnit unit, UInt32 channels, MidiCapture& capture, bool& aud
     }
     AudioUnitUninitialize(unit);
     return true;
+}
+
+// Renders one block of an initialised unit and returns the number of notes
+// its MIDI output has left on.
+int renderBlock(AudioUnit unit, MidiCapture& capture, float* peak = nullptr)
+{
+    static Float64 time = 0.0;
+    std::vector<float> left(512), right(512);
+    AudioTimeStamp stamp {};
+    stamp.mSampleTime = time;
+    time += 512.0;
+    stamp.mFlags = kAudioTimeStampSampleTimeValid;
+    AudioUnitRenderActionFlags flags = 0;
+    struct { UInt32 count; AudioBuffer buffers[2]; } list {};
+    list.count = 2;
+    list.buffers[0] = { 1, 512 * 4, left.data() };
+    list.buffers[1] = { 1, 512 * 4, right.data() };
+    AudioUnitRender(unit, &flags, &stamp, 0, 512, reinterpret_cast<AudioBufferList*>(&list));
+    if (peak != nullptr)
+    {
+        *peak = 0.0f;
+        for (int i = 0; i < 512; ++i)
+            *peak = std::max(*peak, std::abs(static_cast<float*>(list.buffers[0].mData)[i]));
+    }
+    std::vector<bool> on(128, false);
+    for (const auto& message : capture.messages)
+        if (message.size() == 3 && ((message[0] & 0xF0) == 0x90 || (message[0] & 0xF0) == 0x80))
+            on[message[1]] = (message[0] & 0xF0) == 0x90 && message[2] > 0;
+    return static_cast<int>(std::count(on.begin(), on.end(), true));
+}
+
+void checkInterruptedNotes(AudioUnit unit)
+{
+    MidiCapture capture;
+    AUMIDIOutputCallbackStruct callback { midiOutput, &capture };
+    AudioUnitSetProperty(unit, kAudioUnitProperty_MIDIOutputCallback, kAudioUnitScope_Global, 0, &callback, sizeof(callback));
+    AudioUnitInitialize(unit);
+    MusicDeviceMIDIEvent(unit, 0x90, 60, 100, 0);
+    check(renderBlock(unit, capture) == 4, "a chord is held");
+    AudioUnitReset(unit, kAudioUnitScope_Global, 0);
+    check(renderBlock(unit, capture) == 4, "a reset keeps the chord of a key that is still held");
+    MusicDeviceMIDIEvent(unit, 0x80, 60, 0, 0);
+    AudioUnitReset(unit, kAudioUnitScope_Global, 0);
+    check(renderBlock(unit, capture) == 0, "a key released just before a reset ends its chord");
+
+    MusicDeviceMIDIEvent(unit, 0x90, 60, 100, 0);
+    check(renderBlock(unit, capture) == 4, "a chord is held again");
+    MusicDeviceMIDIEvent(unit, 0x90, 64, 100, 0); // never rendered
+    AudioUnitUninitialize(unit);
+    AudioUnitInitialize(unit);
+    check(renderBlock(unit, capture) == 0, "processing stopped and started with a chord held: every note is released");
+    float peak = 1.0f;
+    check(renderBlock(unit, capture, &peak) == 0 && peak == 0.0f, "and nothing starts by itself");
+
+    // MIDI from a thread that is not the rendering one.
+    capture.messages.clear();
+    std::atomic<bool> sending { true };
+    std::atomic<int> blocks { 0 };
+    int accepted = 0;
+    std::thread sender([&]
+    {
+        for (int index = 0; index < 20000; ++index)
+        {
+            accepted += MusicDeviceMIDIEvent(unit, index % 2 == 0 ? 0x90 : 0x80, 60, 100, 0) == noErr;
+            // Paced by the renders, so the queue never fills.
+            if (index % 8 == 7)
+                for (const int seen = blocks.load(); blocks.load() == seen;)
+                    std::this_thread::yield();
+        }
+        sending = false;
+    });
+    std::size_t messages = 0;
+    while (sending.load())
+    {
+        renderBlock(unit, capture);
+        messages += capture.messages.size();
+        capture.messages.clear();
+        ++blocks;
+    }
+    sender.join();
+    renderBlock(unit, capture);
+    messages += capture.messages.size();
+    check(accepted == 20000 && messages == 80000,
+          "10,000 chords sent from another thread all start and end ("
+              + std::to_string(messages) + " of 80000 messages, " + std::to_string(accepted) + " of 20000 events accepted)");
+    AudioUnitUninitialize(unit);
 }
 
 // The plug-in state (XML text) inside the ClassInfo dictionary.
@@ -454,6 +544,12 @@ int main(int argc, const char* argv[])
             check(renderNote(fresh, 2, capture, finite, &peak) && peak > 0.01f,
                   "instrument: a new instance is heard (peak " + std::to_string(peak) + ")");
             AudioComponentInstanceDispose(fresh);
+        }
+        {
+            AudioUnit interrupted = nullptr;
+            AudioComponentInstanceNew(loaded.component, &interrupted);
+            checkInterruptedNotes(interrupted);
+            AudioComponentInstanceDispose(interrupted);
         }
         {
             AudioUnit edited = nullptr;

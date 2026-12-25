@@ -95,6 +95,9 @@ public:
     virtual void mouseDown(const MouseEvent&) {}
     virtual void mouseDrag(const MouseEvent&) {}
     virtual void mouseUp(const MouseEvent&) {}
+    // The press ended without a mouse-up (another window took the mouse): not
+    // a click, but whatever the press holds must be let go.
+    virtual void mouseCancelled() {}
     virtual void rightMouseDown(const MouseEvent&) {}
     virtual void mouseMove(Point) {}
     virtual Cursor cursor() const { return Cursor::arrow; }
@@ -337,6 +340,7 @@ public:
     void mouseDown(const MouseEvent&) override;
     void mouseDrag(const MouseEvent&) override;
     void mouseUp(const MouseEvent&) override;
+    void mouseCancelled() override { releaseHeldNote(); }
     Cursor cursor() const override { return Cursor::pointingHand; }
     // The centre of a key in widget coordinates ({-1,-1} when not shown).
     Point keyCentre(int note) const;
