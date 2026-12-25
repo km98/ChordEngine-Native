@@ -65,6 +65,12 @@ chordengine_test(ChordEngineWorkerQueueTests SOURCES WorkerQueueTests.cpp LIBRAR
 if(WIN32)
     target_link_libraries(ChordEngineWorkerQueueTests PRIVATE ws2_32)
 endif()
+# The Windows request code against a stand-in for WinHTTP (FakeWinHttp/).
+if(APPLE)
+    chordengine_test(ChordEngineHttpWinTests SOURCES HttpWinTests.cpp LIBRARIES ChordEnginePlatform)
+    target_include_directories(ChordEngineHttpWinTests PRIVATE FakeWinHttp)
+    target_compile_options(ChordEngineHttpWinTests PRIVATE -Wno-unknown-pragmas)
+endif()
 chordengine_test(ChordEngineStateTests SOURCES StateTests.cpp LIBRARIES ChordEngineProcessorIsolated)
 chordengine_test(ChordEngineLicensingRuntimeTests SOURCES LicensingRuntimeTests.cpp LIBRARIES ChordEngineServices)
 chordengine_test(ChordEngineLicensingContractTests SOURCES LicensingContractTests.cpp LIBRARIES ChordEngineServices)

@@ -10,7 +10,9 @@
  #pragma comment(lib, "ws2_32.lib")
 #else
  #include <arpa/inet.h>
+ #include <dlfcn.h>
  #include <netinet/in.h>
+ #include <sys/file.h>
  #include <sys/socket.h>
  #include <unistd.h>
 #endif
@@ -19,12 +21,30 @@
 #include "TestSupport.h"
 
 #include <atomic>
+#include <cerrno>
 #include <cstdlib>
 #include <iostream>
 #include <memory>
 #include <string>
 #include <thread>
 #include <vector>
+
+#ifndef _WIN32
+// Takes the place of the system's flock() in this program, to act as a disk
+// without file locks.
+static int flockError = 0;
+extern "C" int flock(int descriptor, int operation)
+{
+    if (flockError != 0)
+    {
+        errno = flockError;
+        return -1;
+    }
+    using Flock = int (*)(int, int);
+    static const auto system = reinterpret_cast<Flock>(::dlsym(RTLD_NEXT, "flock"));
+    return system(descriptor, operation);
+}
+#endif
 
 namespace
 {
@@ -194,6 +214,32 @@ int main()
         queue.reset();
         require(millisecondCounterHiRes() - before < 1000.0 && !completed.load(), "a pause ends when closing");
         require(pauseJob(1), "outside a job a pause is a plain wait");
+    }
+
+    // 6. The lock beside a shared file: a held one is waited for a moment, and
+    // a disk without file locks costs no time at all.
+    {
+        const auto file = temporaryDirectory() / ("ChordEngineLockTest-" + randomHex(8));
+        const auto timeToLock = [&file]
+        {
+            const auto before = millisecondCounterHiRes();
+            const FileLock lock(file);
+            return millisecondCounterHiRes() - before;
+        };
+        {
+            const FileLock held(file);
+            require(timeToLock() >= FileLock::maximumWaitMs * 0.9, "a held lock is waited for");
+        }
+        require(timeToLock() < FileLock::maximumWaitMs * 0.5, "a free lock is taken at once");
+#ifndef _WIN32
+        flockError = ENOTSUP;
+        require(timeToLock() < FileLock::maximumWaitMs * 0.5, "a disk without file locks is not waited for");
+        flockError = 0;
+#endif
+        auto lockFile = file;
+        lockFile += ".lock";
+        std::error_code error;
+        std::filesystem::remove(lockFile, error);
     }
 
     std::cout << "ChordEngineWorkerQueueTests: all passed\n";

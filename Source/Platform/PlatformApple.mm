@@ -13,6 +13,7 @@
 #include "Platform.h"
 #include "ObjCNames.h"
 
+#include <cerrno>
 #include <chrono>
 #include <cstdio>
 #include <fstream>
@@ -193,7 +194,9 @@ FileLock::FileLock(const std::filesystem::path& file)
         return;
     for (int waited = 0; ::flock(descriptor, LOCK_EX | LOCK_NB) != 0; ++waited)
     {
-        if (waited >= maximumWaitMs)
+        // Another DAW holds it: wait. Any other error (a disk without file
+        // locks): waiting does not help.
+        if ((errno != EWOULDBLOCK && errno != EINTR) || waited >= maximumWaitMs)
         {
             ::close(descriptor);
             return;

@@ -16,7 +16,7 @@
 
 // =====================================================================
 // The operating-system seams ChordEngine needs, in plain C++ (macOS:
-// Platform.mm; Windows: PlatformWin.cpp). No third-party code.
+// PlatformApple.mm; Windows: PlatformWin.cpp, HttpWin.cpp). No third-party code.
 //
 //   * time, random device ids, SHA-256, the computer's name;
 //   * the per-user application data folder and atomic file writes;

@@ -89,7 +89,8 @@ if(APPLE)
         "-framework Foundation" "-framework AppKit" "-framework Security")
     set(CHORDENGINE_PLATFORM_APPLE ${CMAKE_CURRENT_SOURCE_DIR}/Source/Platform/PlatformApple.mm)
 elseif(WIN32)
-    set(CHORDENGINE_PLATFORM_WIN ${CMAKE_CURRENT_SOURCE_DIR}/Source/Platform/PlatformWin.cpp)
+    set(CHORDENGINE_PLATFORM_WIN ${CMAKE_CURRENT_SOURCE_DIR}/Source/Platform/PlatformWin.cpp
+                                 ${CMAKE_CURRENT_SOURCE_DIR}/Source/Platform/HttpWin.cpp)
     target_link_libraries(ChordEnginePlatform PUBLIC winhttp bcrypt)
 endif()
 

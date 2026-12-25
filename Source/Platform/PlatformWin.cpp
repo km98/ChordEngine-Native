@@ -1,5 +1,5 @@
-// Windows implementation of Platform.h (WinHTTP, CNG, the Shell, and a
-// message-only window for main-thread jobs and timers).
+// Windows implementation of Platform.h (CNG, the Shell, and a message-only
+// window for main-thread jobs and timers). HTTP: HttpWin.cpp.
 #ifndef NOMINMAX
  #define NOMINMAX
 #endif
@@ -10,7 +10,6 @@
 #include <bcrypt.h>
 #include <shellapi.h>
 #include <shlobj.h>
-#include <winhttp.h>
 
 #include "Platform.h"
 
@@ -23,7 +22,6 @@
 #include <vector>
 
 #pragma comment(lib, "bcrypt.lib")
-#pragma comment(lib, "winhttp.lib")
 #pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "ole32.lib")
 
@@ -294,106 +292,6 @@ FileLock::~FileLock()
 {
     if (handle_ != -1)
         CloseHandle(reinterpret_cast<HANDLE>(handle_));
-}
-
-// ---- HTTP (WinHTTP) ------------------------------------------------------------
-HttpResponse httpRequest(const HttpRequest& request)
-{
-    HttpResponse response;
-    CancelSignal* const signal = request.finishWhenClosing ? nullptr : currentCancelSignal();
-    const auto cancelled = [signal] { return signal != nullptr && signal->cancelled(); };
-    if (cancelled())
-        return response;
-    const auto url = widen(request.url);
-    URL_COMPONENTS parts {};
-    parts.dwStructSize = sizeof(parts);
-    wchar_t host[256] {}, path[2048] {};
-    parts.lpszHostName = host;
-    parts.dwHostNameLength = 256;
-    parts.lpszUrlPath = path;
-    parts.dwUrlPathLength = 2048;
-    wchar_t extra[2048] {};
-    parts.lpszExtraInfo = extra;
-    parts.dwExtraInfoLength = 2048;
-    if (!WinHttpCrackUrl(url.c_str(), 0, 0, &parts))
-        return response;
-
-    HINTERNET session = WinHttpOpen(L"ChordEngine", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME,
-                                    WINHTTP_NO_PROXY_BYPASS, 0);
-    if (session == nullptr)
-        return response;
-    WinHttpSetTimeouts(session, request.connectTimeoutMs, request.connectTimeoutMs, request.connectTimeoutMs,
-                       request.totalTimeoutMs);
-    HINTERNET connection = WinHttpConnect(session, host, parts.nPort, 0);
-    const std::wstring target = std::wstring(path) + extra;
-    HINTERNET handle = connection != nullptr
-        ? WinHttpOpenRequest(connection, widen(request.method).c_str(), target.c_str(), nullptr, WINHTTP_NO_REFERER,
-                             WINHTTP_DEFAULT_ACCEPT_TYPES, parts.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0)
-        : nullptr;
-    if (handle != nullptr)
-    {
-        // Closing the request handle ends the call that waits on it. Whoever
-        // takes it out of `open` closes it, so it is closed once.
-        std::atomic<HINTERNET> open { handle };
-        const auto close = [&open]
-        {
-            if (HINTERNET taken = open.exchange(nullptr))
-                WinHttpCloseHandle(taken);
-        };
-        const CancelSignal::Scope stopRequest(signal, close);
-        DWORD policy = request.maxRedirects == 0 ? WINHTTP_OPTION_REDIRECT_POLICY_NEVER
-                                                 : WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
-        WinHttpSetOption(handle, WINHTTP_OPTION_REDIRECT_POLICY, &policy, sizeof(policy));
-        if (request.maxRedirects > 0)
-        {
-            DWORD maximum = static_cast<DWORD>(request.maxRedirects);
-            WinHttpSetOption(handle, WINHTTP_OPTION_MAX_HTTP_AUTOMATIC_REDIRECTS, &maximum, sizeof(maximum));
-        }
-        std::wstring headers;
-        for (const auto& [name, value] : request.headers)
-            headers += widen(name) + L": " + widen(value) + L"\r\n";
-        const auto started = millisecondCounterHiRes();
-        if (!cancelled() && WinHttpSendRequest(handle, headers.empty() ? WINHTTP_NO_ADDITIONAL_HEADERS : headers.c_str(),
-                               static_cast<DWORD>(-1L), const_cast<char*>(request.body.data()),
-                               static_cast<DWORD>(request.body.size()), static_cast<DWORD>(request.body.size()), 0)
-            && !cancelled() && WinHttpReceiveResponse(handle, nullptr))
-        {
-            DWORD status = 0, size = sizeof(status);
-            WinHttpQueryHeaders(handle, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX,
-                                &status, &size, WINHTTP_NO_HEADER_INDEX);
-            response.transportOk = true;
-            response.status = static_cast<int>(status);
-            while (!cancelled())
-            {
-                if (millisecondCounterHiRes() - started > request.totalTimeoutMs)
-                {
-                    response.timedOut = true;
-                    break;
-                }
-                DWORD available = 0;
-                if (!WinHttpQueryDataAvailable(handle, &available) || available == 0)
-                    break;
-                std::string chunk(available, '\0');
-                DWORD read = 0;
-                if (!WinHttpReadData(handle, chunk.data(), available, &read) || read == 0)
-                    break;
-                response.body.append(chunk.data(), read);
-                if (response.body.size() > request.maxResponseBytes)
-                {
-                    response.body.resize(request.maxResponseBytes);
-                    response.truncated = true;
-                    break;
-                }
-            }
-        }
-        else if (GetLastError() == ERROR_WINHTTP_TIMEOUT)
-            response.timedOut = true;
-        close();
-    }
-    if (connection != nullptr)
-        WinHttpCloseHandle(connection);
-    WinHttpCloseHandle(session);
-    return cancelled() ? HttpResponse {} : response;
 }
 
 // ---- threads ----------------------------------------------------------------------

@@ -151,8 +151,8 @@ Source/UI/                                               the editor: platform-ne
   DirectWrite child `HWND` on Windows; same look as `Docs/UI_REDESIGN_0.5.0.md`,
   every control real (details and open items in `Docs/UI_NATIVE_EDITOR.md`).
   Take drag-out uses `NSFilePromiseProvider`/file URLs.
-- Windows platform layer (`PlatformWin.cpp`): WinHTTP, BCrypt, a message-only
-  dispatcher window for main-thread jobs and timers.
+- Windows platform layer: `PlatformWin.cpp` (BCrypt, a message-only dispatcher
+  window for main-thread jobs and timers) and `HttpWin.cpp` (WinHTTP).
 
 ## Compatibility with 0.5.x projects
 

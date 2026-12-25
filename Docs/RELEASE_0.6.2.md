@@ -52,6 +52,11 @@ Saved projects, presets and settings open as before.
 - `WorkerQueue` stops its running HTTP request when it is destroyed. Only a
   sign-out and a licence activation still get up to 3 seconds to reach the
   server. Should a job not end, the Windows DLL stays loaded for it.
+- Windows: requests (`HttpWin.cpp`) use WinHTTP in asynchronous mode, so only
+  the thread that made a request closes its handle. After a request was stopped
+  the DLL stays loaded until the DAW quits. `ChordEngineHttpWinTests` runs this
+  code on macOS against a stand-in; `ChordEngineWorkerQueueTests` runs it on
+  Windows with the real WinHTTP.
 - The Windows dispatcher window has a class name of its own per loaded DLL, and
   `ExitDll` removes window and class.
 - The Windows build of these changes has to be compiled and tested on Windows.
