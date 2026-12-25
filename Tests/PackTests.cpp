@@ -650,13 +650,15 @@ int main(int argc, char** argv)
         chordengine::platform::writeFileAtomically(dir / "chordengine-stock.chordpack", packs::toJson(packs::makeStockPack())); // the stock pack is virtual only
         chordengine::platform::writeFileAtomically(dir / ".install-chordengine-test-pack.tmp", "partial");
         chordengine::platform::writeFileAtomically(dir / "notes.txt", "ignored");
+        // In letters that no single Windows language has together (0.6.2).
+        chordengine::platform::writeFileAtomically(dir / L"\u00d6 \u0418\u0432\u0430\u043d \u97f3.chordpack", "{ not json");
 
         packs::PackLibrary library(dir);
         library.scan();
         require(library.list().size() == 2 && library.list()[0].isStock
                     && library.list()[1].slug == "chordengine-test-pack",
                 "scan loads stock + the one valid pack");
-        require(library.scanErrors().size() == 3, "scan reports the three bad .chordpack files");
+        require(library.scanErrors().size() == 4, "scan reports the four bad .chordpack files");
         require(!std::filesystem::exists(dir / ".install-chordengine-test-pack.tmp"),
                 "scan removes a stale temp file");
 

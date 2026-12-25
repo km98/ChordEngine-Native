@@ -69,7 +69,8 @@ void PackLibrary::scan()
     {
         if (!entry.is_regular_file(error))
             continue;
-        const auto name = entry.path().filename().string();
+        // UTF-8: on Windows string() throws for letters its language lacks.
+        const auto name = entry.path().filename().u8string();
         if (text::startsWith(name, tempPrefix) && text::endsWith(name, tempSuffix))
         {
             std::filesystem::remove(entry.path(), error);
@@ -77,7 +78,7 @@ void PackLibrary::scan()
         }
         // A built-in pack is never loaded from disk: the plug-in's own copy
         // is the one that plays.
-        const auto stem = entry.path().stem().string();
+        const auto stem = entry.path().stem().u8string();
         if (entry.path().extension() == fileExtension && (stem == stockSlug || !isBuiltInSlug(stem)))
             files.push_back(entry.path());
     }
@@ -85,8 +86,8 @@ void PackLibrary::scan()
 
     for (const auto& file : files)
     {
-        const auto fileName = file.filename().string();
-        const auto fileSlug = file.stem().string();
+        const auto fileName = file.filename().u8string();
+        const auto fileSlug = file.stem().u8string();
         std::error_code sizeError;
         if (std::filesystem::file_size(file, sizeError) > static_cast<std::uintmax_t>(maxPackBytes))
         {

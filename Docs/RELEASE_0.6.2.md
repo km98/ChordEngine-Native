@@ -30,6 +30,8 @@ Saved projects, presets and settings open as before.
 - Windows: a key held with the mouse on the ChordEngine keyboard is released
   when another window takes over.
 - Windows: safer when a DAW unloads ChordEngine and loads it again.
+- Windows: ChordEngine now also works on a PC that does not have Microsoft's
+  Visual C++ runtime installed. Before, your DAW could not load it there.
 
 ## Notes for the build
 
@@ -59,4 +61,5 @@ Saved projects, presets and settings open as before.
   Windows with the real WinHTTP.
 - The Windows dispatcher window has a class name of its own per loaded DLL, and
   `ExitDll` removes window and class.
-- The Windows build of these changes has to be compiled and tested on Windows.
+- The Windows build links the C++ runtime statically (`/MT`, every target);
+  `ChordEngineNoJuce` fails if the DLL imports `VCRUNTIME`, `MSVCP` or the UCRT.

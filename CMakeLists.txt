@@ -76,6 +76,10 @@ else()
     set(CHORDENGINE_WARNINGS -Wall -Wextra)
 endif()
 
+# Windows: the C++ runtime is built in (every target, the VST 3 SDK too), so the
+# plug-in loads on a PC without the Visual C++ redistributable.
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+
 # --- the platform layer (no third-party code) --------------------------------------
 add_library(ChordEnginePlatform STATIC
     Source/Platform/Json.cpp
