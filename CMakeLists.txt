@@ -21,8 +21,9 @@ endif()
 # the update client, and the packaging script's default.
 #
 # 0.6.0 is the JUCE-free rebuild (branch juce-free); 0.6.1 adds the update
-# badge and ships the bundled preset packs.
-set(CHORDENGINE_VERSION "0.6.1")
+# badge and ships the bundled preset packs; 0.6.2 is a bug-fix release
+# (Docs/RELEASE_0.6.2.md).
+set(CHORDENGINE_VERSION "0.6.2")
 # A release build for one platform may carry its own number (e.g. the Windows
 # installer is numbered after the current Mac release). Unset, nothing changes.
 if(DEFINED CHORDENGINE_VERSION_OVERRIDE AND NOT CHORDENGINE_VERSION_OVERRIDE STREQUAL "")

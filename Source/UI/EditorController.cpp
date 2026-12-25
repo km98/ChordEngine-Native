@@ -275,7 +275,7 @@ EditorController::EditorController(EditorHost& host, EditorRoot& root, EditorOpt
             *slot = pill(id, text, 4.0f, 24.0f, 9.0f);
             (*slot)->onClick = [this, size = size]
             {
-                processor().setChordSize(size);
+                changeSetting([&] { processor().setChordSize(size); });
                 updateStateDisplay();
             };
         }
@@ -303,12 +303,14 @@ EditorController::EditorController(EditorHost& host, EditorRoot& root, EditorOpt
     octaveUp_->setTooltip("Transpose the generated chord up one octave");
     octaveDown_->onClick = [this]
     {
-        processor().setTransposeOctave(std::max(-2, processor().configurationSnapshot().transpose.octaveSteps - 1));
+        changeSetting([this]
+        { processor().setTransposeOctave(std::max(-2, processor().configurationSnapshot().transpose.octaveSteps - 1)); });
         updateStateDisplay();
     };
     octaveUp_->onClick = [this]
     {
-        processor().setTransposeOctave(std::min(2, processor().configurationSnapshot().transpose.octaveSteps + 1));
+        changeSetting([this]
+        { processor().setTransposeOctave(std::min(2, processor().configurationSnapshot().transpose.octaveSteps + 1)); });
         updateStateDisplay();
     };
     transposeWhole_ = pill("transpose-whole", "WHOLE", 4.0f, 28.0f, 9.0f);
@@ -321,7 +323,7 @@ EditorController::EditorController(EditorHost& host, EditorRoot& root, EditorOpt
     for (const auto& [button, value] : targets)
         button->onClick = [this, value = value]
         {
-            processor().setTransposeTarget(value);
+            changeSetting([&] { processor().setTransposeTarget(value); });
             updateStateDisplay();
         };
 
@@ -360,7 +362,8 @@ EditorController::EditorController(EditorHost& host, EditorRoot& root, EditorOpt
     {
         const int id = recordQuantizeSelector_->selectedId();
         if (id >= 1 && id <= chordengine::midi::takeQuantizeCount)
-            processor().setRecordQuantize(static_cast<ChordEngineAudioProcessor::RecordQuantize>(id - 1));
+            changeSetting([&]
+            { processor().setRecordQuantize(static_cast<ChordEngineAudioProcessor::RecordQuantize>(id - 1)); });
     };
 
     recorderAction_ = pill("recorder-action", "RECORD ARM", 4.0f, 28.0f, 9.5f);
@@ -388,7 +391,7 @@ EditorController::EditorController(EditorHost& host, EditorRoot& root, EditorOpt
                                   "and stores it when the DAW stops. A take armed by hand is left to you.");
     followHostRecord_->onClick = [this]
     {
-        processor().setFollowHostRecord(followHostRecord_->toggleState());
+        changeSetting([this] { processor().setFollowHostRecord(followHostRecord_->toggleState()); });
         updateRecorderDisplay();
     };
     for (std::size_t index = 0; index < recorderTakes_.size(); ++index)
@@ -421,7 +424,7 @@ EditorController::EditorController(EditorHost& host, EditorRoot& root, EditorOpt
                                      "so no other instrument is needed. The MIDI output is unchanged.");
     internalAudioToggle_->onClick = [this]
     {
-        processor().setInternalAudioEnabled(internalAudioToggle_->toggleState());
+        changeSetting([this] { processor().setInternalAudioEnabled(internalAudioToggle_->toggleState()); });
         updateInternalAudioDisplay();
     };
     internalSoundSelector_ = make<ComboBox>("internal-sound-selector");
@@ -433,7 +436,8 @@ EditorController::EditorController(EditorHost& host, EditorRoot& root, EditorOpt
     {
         const int id = internalSoundSelector_->selectedId();
         if (id >= 1 && id <= 3)
-            processor().setInternalSound(static_cast<ChordEngineAudioProcessor::InternalSound>(id - 1));
+            changeSetting([&]
+            { processor().setInternalSound(static_cast<ChordEngineAudioProcessor::InternalSound>(id - 1)); });
         updateInternalAudioDisplay();
     };
 
@@ -518,6 +522,7 @@ EditorController::EditorController(EditorHost& host, EditorRoot& root, EditorOpt
 
     gateTitle_ = label("trial-gate-title", chordengine::licensing::expiryModalTitle, st::textBright, st::centred);
     gateBody_ = label("trial-gate-body", "", st::muted, st::centredTop);
+    gateBody_->setMinimumHorizontalScale(1.0f); // wrap, never squeeze
     gateStudio_ = pill("trial-gate-studio", "OPEN MUSIC-PROD STUDIO", 4.0f, 30.0f, 9.5f);
     gateStudio_->setPalette(st::accent, st::onAccent, st::transparent, st::accent.darker(0.2f));
     gateStudio_->onClick = [this] { openStudio(); };
@@ -525,6 +530,11 @@ EditorController::EditorController(EditorHost& host, EditorRoot& root, EditorOpt
     gateSignIn_->setPalette(st::transparent, st::text, st::border, st::raised);
     gateSignIn_->onClick = [this]
     {
+        if (licensing_ != nullptr && chordengine::licensing::isSignedIn(licensing_->snapshot()))
+        {
+            setSelectedPage(Page::info);
+            return;
+        }
         if (licensing_ != nullptr)
             licensing_->signInButtonClicked();
         updateInfoDisplay();
@@ -563,25 +573,27 @@ EditorController::EditorController(EditorHost& host, EditorRoot& root, EditorOpt
 
     keySelector_->onChange = [this]
     {
-        processor().setKeyIndex(keySelector_->selectedId() - 1);
+        changeSetting([this] { processor().setKeyIndex(keySelector_->selectedId() - 1); });
         updateStateDisplay();
     };
     scaleSelector_->onChange = [this]
     {
-        processor().setScale(static_cast<chordengine::core::ScaleId>(scaleSelector_->selectedId() - 1));
+        changeSetting([this]
+        { processor().setScale(static_cast<chordengine::core::ScaleId>(scaleSelector_->selectedId() - 1)); });
         updateStateDisplay();
     };
     presetSelector_->onChange = [this] { selectPresetEntry(presetSelector_->selectedId() - 1); };
     velocityModeSelector_->onChange = [this]
     {
-        processor().setVelocityMode(static_cast<chordengine::core::VelocityMode>(velocityModeSelector_->selectedId() - 1));
+        changeSetting([this]
+        { processor().setVelocityMode(static_cast<chordengine::core::VelocityMode>(velocityModeSelector_->selectedId() - 1)); });
         updateVelocityEnabled();
         updateStateDisplay();
     };
     fixedVelocitySlider_->onValueChange = [this]
     {
         const int value = static_cast<int>(fixedVelocitySlider_->value());
-        processor().setFixedVelocity(value);
+        changeSetting([&] { processor().setFixedVelocity(value); });
         fixedVelocityValue_->setText(std::to_string(value));
     };
 
@@ -657,7 +669,6 @@ EditorController::EditorController(EditorHost& host, EditorRoot& root, EditorOpt
     rebuildPresetMenu();
     setSelectedPage(Page::chord);
     updatePacksDisplay(true);
-    gateBody_->setText(chordengine::licensing::expiryModalBody(licensing_->snapshot()));
     updates_->ensureStartupCheck();
     updateInfoDisplay();
     updateGateDisplay();
@@ -912,7 +923,7 @@ void EditorController::paint(st::Canvas& context, Rect bounds)
                           nav.width - 20.0f * scale_, std::max(1.0f, 1.5f * scale_)),
                  st::accent);
 
-    if (!gateVisible_)
+    if (!gateShowing())
     {
         if (page_ == Page::info)
             for (const int y : { 146, 284, 390, 524 })
@@ -944,7 +955,7 @@ void EditorController::paint(st::Canvas& context, Rect bounds)
         }
     }
 
-    if (!gateVisible_)
+    if (!gateShowing())
         if (const float aspect = st::musicProdMarkAspect(); aspect > 0.0f)
         {
             // The Music-Prod mark at its own aspect ratio, quiet ivory, no slab.
@@ -959,7 +970,7 @@ void EditorController::paint(st::Canvas& context, Rect bounds)
             context.drawMusicProdMark(Rect(slot.x, slot.midY() - h * 0.5f, w, h), st::muted, 0.7f);
         }
 
-    if (gateVisible_)
+    if (gateShowing())
     {
         Rect cover = canvas;
         const float headerHeight = design(0, 0, 1, 64).height;
@@ -1154,7 +1165,7 @@ void EditorController::updateRecorderDisplay()
     }
     if (proc.isRecorderOverflowed())
     {
-        status = "BUFFER LIMIT REACHED";
+        status = state == 2 ? "LENGTH LIMIT REACHED" : "TAKE STORED - LIMIT REACHED";
         statusColour = st::terracotta;
     }
     recorderCount_->setText(status);
@@ -1240,15 +1251,19 @@ void EditorController::updateInfoDisplay()
     infoStatus_->setText(chordengine::updates::statusLine(update));
     infoStatus_->setColour(st::displayTone(chordengine::updates::statusColour(update)));
     const bool offersUpdate = chordengine::updates::offersUpdate(update);
-    updateBadge_->setVisible(offersUpdate && !gateVisible_);
-    getUpdate_->setVisible(offersUpdate && page_ == Page::info && !gateVisible_);
+    updateBadge_->setVisible(offersUpdate && !gateShowing());
+    getUpdate_->setVisible(offersUpdate && page_ == Page::info);
     trialStatus_->setText(chordengine::licensing::trialStatusText(snapshot));
     trialStatus_->setColour(st::displayTone(chordengine::licensing::trialStatusColour(snapshot)));
     const bool signedIn = chordengine::licensing::isSignedIn(snapshot);
-    signIn_->setVisible(page_ == Page::info && !signedIn && !gateVisible_);
-    signOut_->setVisible(page_ == Page::info && signedIn && !gateVisible_);
+    signIn_->setVisible(page_ == Page::info && !signedIn);
+    signOut_->setVisible(page_ == Page::info && signedIn);
     signIn_->setText(chordengine::licensing::signButtonText(snapshot));
     infoAuthHint_->setText(snapshot.message);
+    // Signed in without access, the only thing left to do here is a licence
+    // key; the account button would sign the user out.
+    gateBody_->setText(chordengine::licensing::expiryModalBody(snapshot));
+    gateSignIn_->setText(signedIn ? "ENTER LICENCE KEY" : chordengine::licensing::signButtonText(snapshot));
     std::string verificationUrl;
     if (licensing_->consumeVerificationUrl(verificationUrl))
         platform::openUrl(verificationUrl);
@@ -1262,8 +1277,7 @@ void EditorController::updateGateDisplay()
     if (active == gateVisible_)
         return;
     gateVisible_ = active;
-    gateBody_->setText(chordengine::licensing::expiryModalBody(licensing_->snapshot()));
-    setSelectedPage(gateVisible_ ? Page::chord : page_);
+    setSelectedPage(gateShowing() ? Page::chord : page_);
 }
 
 void EditorController::updateInternalAudioDisplay()
@@ -1291,7 +1305,7 @@ void EditorController::setSelectedPage(Page selected)
         return;
     page_ = selected;
     const bool showChord = selected == Page::chord;
-    const bool gate = gateVisible_;
+    const bool gate = gateShowing();
     for (Widget* widget : std::initializer_list<Widget*> {
              keyLabel_, keySelector_, scaleLabel_, scaleSelector_, presetLabel_, presetSelector_, presetPrevious_,
              presetNext_, presetCounter_, chordCaption_, chordName_, chordNotes_, transposeLabel_, octaveValue_,
@@ -1509,8 +1523,11 @@ void EditorController::selectPresetEntry(int entryIndex)
     const auto& entry = presetEntries_[static_cast<std::size_t>(entryIndex)];
     if (entry.stockIndex >= 0)
     {
-        processor().clearPackPreset();
-        processor().setChordPreset(static_cast<chordengine::core::ChordPresetId>(entry.stockIndex));
+        changeSetting([&]
+        {
+            processor().clearPackPreset();
+            processor().setChordPreset(static_cast<chordengine::core::ChordPresetId>(entry.stockIndex));
+        });
     }
     else if (const auto* pack = packLibrary_->find(entry.packSlug);
              pack != nullptr && entry.presetIndex < static_cast<int>(pack->presets.size()))
@@ -1521,7 +1538,7 @@ void EditorController::selectPresetEntry(int entryIndex)
         selection.packName = pack->name;
         selection.presetName = preset.name;
         selection.preset = toCustomPreset(preset);
-        processor().setPackPreset(selection);
+        changeSetting([&] { processor().setPackPreset(selection); });
     }
     updateStateDisplay();
 }
@@ -1646,6 +1663,14 @@ float EditorController::textScale() const
 ChordEngineAudioProcessor& EditorController::processor() const
 {
     return host_->processor();
+}
+
+void EditorController::changeSetting(const std::function<void()>& change)
+{
+    const auto before = processor().getStateInformation();
+    change();
+    if (processor().getStateInformation() != before)
+        host_->settingsChanged();
 }
 
 // ---------------------------------------------------------------- access

@@ -23,6 +23,9 @@ public:
     // (points). Returns false when the host does not support it; the editor
     // then resizes itself and lets the host follow.
     virtual bool requestEditorSize(int width, int height) = 0;
+    // The user changed a setting in the editor: the adapter tells the host that
+    // the project has something new to save. Never called for a loaded state.
+    virtual void settingsChanged() {}
     // A short host hint for wording ("Logic", "FL Studio", "" when unknown).
     virtual std::string hostName() const { return {}; }
 };

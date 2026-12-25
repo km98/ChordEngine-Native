@@ -50,6 +50,8 @@ public:
     }
     ChordEngineAudioProcessor& processor() override { return *processor_; }
     bool requestEditorSize(int, int) override { return false; }
+    void settingsChanged() override { ++settingsChanges; }
+    int settingsChanges = 0;
     std::unique_ptr<ChordEngineAudioProcessor> processor_;
 };
 
@@ -366,6 +368,109 @@ int main()
                   "an expired trial shows the gate instead of the page");
             check(ui::editorControlText(editor, "trial-gate-title") == "ACCESS EXPIRED", "gate title");
 
+            // 0.6.2: INFO stays open behind the gate, for the licence key.
+            check(ui::editorControlText(editor, "trial-gate-sign-in") == "SIGN IN", "signed out: the gate offers SIGN IN");
+            check(ui::clickEditorControl(editor, "info-button"), "INFO opens after the trial");
+            for (const char* id : { "license-key-editor", "license-activate", "info-auth-hint", "sign-in" })
+                check(ui::isEditorControlVisible(editor, id), std::string("INFO after the trial shows ") + id);
+            check(!ui::isEditorControlVisible(editor, "trial-gate-title"), "the gate does not cover INFO");
+            ui::refreshEditor(editor);
+            check(ui::isEditorControlVisible(editor, "license-key-editor"), "INFO stays open");
+            for (const char* page : { "packs-button", "chord-button" })
+            {
+                check(ui::clickEditorControl(editor, page), std::string(page) + " after the trial");
+                check(ui::isEditorControlVisible(editor, "trial-gate-title")
+                          && !ui::isEditorControlVisible(editor, "piano-display")
+                          && !ui::isEditorControlVisible(editor, "packs-title")
+                          && !ui::isEditorControlVisible(editor, "license-key-editor"),
+                      std::string("the gate covers ") + page);
+            }
+
+            // Linking from the gate shows the code and can be cancelled.
+            auto& boundary = runtime.boundary();
+            using chordengine::licensing::HttpReply;
+            using chordengine::platform::Json;
+            boundary.signInButtonClicked();
+            auto start = Json::object();
+            start.set("device_code", "device");
+            start.set("user_code", "ABCD-1234");
+            boundary.deliverAuthStartReply(HttpReply { 200, start, true });
+            ui::refreshEditor(editor);
+            check(ui::editorControlText(editor, "trial-gate-body").find("ABCD-1234") != std::string::npos,
+                  "the gate shows the link code");
+            check(ui::editorControlText(editor, "trial-gate-sign-in") == "CANCEL LINK", "the gate can cancel the link");
+
+            // Signed in without access: the gate leads to the key field and
+            // never signs the user out.
+            auto approved = Json::object();
+            approved.set("status", "approved");
+            approved.set("token", "test-token");
+            boundary.deliverAuthPollReply(HttpReply { 200, approved, true });
+            ui::refreshEditor(editor);
+            check(ui::editorControlText(editor, "trial-gate-sign-in") == "ENTER LICENCE KEY",
+                  "signed in: the gate offers the licence key");
+            check(ui::clickEditorControl(editor, "trial-gate-sign-in"), "ENTER LICENCE KEY clickable");
+            check(boundary.storeToken() == "test-token", "the gate's button does not sign out");
+            check(ui::isEditorControlVisible(editor, "license-key-editor")
+                      && ui::isEditorControlVisible(editor, "sign-out"),
+                  "ENTER LICENCE KEY opens INFO");
+
+            ui::detachEditorView(editor);
+        }
+
+        // ---- 0.6.2: every setting the user changes is reported to the host ------
+        {
+            TestHost host(true);
+            NSView* editor = openEditor(host, storage);
+            ui::refreshEditor(editor);
+            host.settingsChanges = 0;
+            const auto reported = [&host](const std::string& what, bool changed, int expected = 1)
+            {
+                check(changed && host.settingsChanges == expected,
+                      what + ": reported " + std::to_string(host.settingsChanges) + " time(s)");
+                host.settingsChanges = 0;
+            };
+            for (const char* id : { "preset-next", "octave-up", "octave-down", "transpose-lowest", "chord-notes-3",
+                                    "follow-host-record", "internal-audio-toggle" })
+                reported(id, ui::clickEditorControl(editor, id));
+            reported("key", ui::selectEditorItem(editor, "key-selector", 4));
+            reported("scale", ui::selectEditorItem(editor, "scale-selector", 3));
+            reported("pack preset", ui::selectEditorItem(editor, "chord-selector",
+                                                         ui::editorItemIds(editor, "chord-selector").back()));
+            reported("velocity mode", ui::selectEditorItem(editor, "velocity-mode-selector", 3));
+            reported("fixed velocity", ui::setEditorSliderValue(editor, "fixed-velocity-slider", 77));
+            reported("quantize", ui::selectEditorItem(editor, "record-quantize-selector", 6));
+            reported("internal sound", ui::selectEditorItem(editor, "internal-sound-selector", 2));
+            reported("the same choice again", ui::clickEditorControl(editor, "transpose-lowest"), 0);
+            // Loading a state, arming the recorder and changing pages are not
+            // changes the user has to save.
+            const auto fresh = ChordEngineAudioProcessor(true).getStateInformation();
+            host.processor().setStateInformation(fresh.data(), fresh.size());
+            ui::refreshEditor(editor);
+            reported("a loaded state", true, 0);
+            reported("record arm", ui::clickEditorControl(editor, "recorder-action"), 0);
+            reported("INFO", ui::clickEditorControl(editor, "info-button"), 0);
+            ui::detachEditorView(editor);
+        }
+
+        // ---- 0.6.2: a take that reaches the length limit is kept -----------------
+        {
+            TestHost host(false);
+            NSView* editor = openEditor(host, storage);
+            auto& processor = host.processor();
+            check(ui::clickEditorControl(editor, "recorder-action"), "arm a long take");
+            for (int chord = 0; chord < 10000 && !processor.isRecorderOverflowed(); ++chord)
+            {
+                runBlock(processor, { MidiEvent::noteOn(0, 1, 60, 100) });
+                runBlock(processor, { MidiEvent::noteOff(0, 1, 60) });
+            }
+            ui::refreshEditor(editor);
+            check(ui::editorControlText(editor, "recorder-count") == "LENGTH LIMIT REACHED", "the limit is shown");
+            check(ui::clickEditorControl(editor, "recorder-action"), "STOP TAKE");
+            ui::refreshEditor(editor);
+            check(ui::isEditorControlVisible(editor, "recorder-take-1"), "the long take is there to drag");
+            check(ui::editorControlText(editor, "recorder-count") == "TAKE STORED - LIMIT REACHED",
+                  "the panel says why it ends early");
             ui::detachEditorView(editor);
         }
 

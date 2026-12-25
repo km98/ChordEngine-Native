@@ -553,6 +553,13 @@ int main(int argc, char** argv)
               "an expired trial shows the gate instead of the page");
         check(controller.controlText("trial-gate-title") == "ACCESS EXPIRED", "gate title");
         snapshot(editor, 800, 800, "-gate");
+        // 0.6.2: INFO stays open behind the gate, for the licence key.
+        check(controller.clickControl("info-button") && controller.isControlVisible("license-key-editor")
+                  && controller.isControlVisible("license-activate") && !controller.isControlVisible("trial-gate-title"),
+              "INFO opens after the trial");
+        check(controller.clickControl("chord-button") && controller.isControlVisible("trial-gate-title")
+                  && !controller.isControlVisible("license-key-editor"),
+              "the gate still covers CHORD");
 
         // The editor is destroyed before the host window (the usual order).
         ui::destroyWinEditor(editor);

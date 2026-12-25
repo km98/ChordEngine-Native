@@ -200,7 +200,13 @@ void ChordEngineCore::releaseVoice(std::size_t channel, std::size_t trigger,
         voice.sustained = true;
         return;
     }
+    endVoice(channel, trigger, sampleOffset, result);
+}
 
+void ChordEngineCore::endVoice(std::size_t channel, std::size_t trigger,
+                               int sampleOffset, CoreResult& result) noexcept
+{
+    auto& voice = voices_[channel][trigger];
     for (std::size_t index = 0; index < voice.pitchCount; ++index)
         removePitchOwner(channel, voice.pitches[index], sampleOffset, result);
     voice = {};
@@ -212,12 +218,9 @@ void ChordEngineCore::releaseSustained(int sampleOffset, CoreResult& result) noe
     {
         for (std::size_t trigger = 0; trigger < voices_[channel].size(); ++trigger)
         {
-            auto& voice = voices_[channel][trigger];
-            if (!voice.active || !voice.sustained)
-                continue;
-            for (std::size_t index = 0; index < voice.pitchCount; ++index)
-                removePitchOwner(channel, voice.pitches[index], sampleOffset, result);
-            voice = {};
+            const auto& voice = voices_[channel][trigger];
+            if (voice.active && voice.sustained)
+                endVoice(channel, trigger, sampleOffset, result);
         }
     }
 }
@@ -260,16 +263,11 @@ void ChordEngineCore::process(const chordengine::midi::NoteEvent& input,
 
         const auto channel = channelIndex(input.channel);
         const auto trigger = triggerIndex(input.note);
-        auto& existing = voices_[channel][trigger];
-        if (existing.active && sustainHeld_)
-        {
-            // The embedded registration/release interaction under sustain can
-            // orphan ownership. Do not guess a replacement policy.
-            result.unresolved = true;
-            return;
-        }
-        if (existing.active)
-            releaseVoice(channel, trigger, input.sampleOffset, result);
+        // A repeated key ends its old chord and strikes the new one, with the
+        // sustain pedal up or down. The new voice is held by the key again, so
+        // lifting the pedal does not end it.
+        if (voices_[channel][trigger].active)
+            endVoice(channel, trigger, input.sampleOffset, result);
 
         NoteSet notes;
         if (!buildNotes(input.note, notes))

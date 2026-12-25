@@ -74,7 +74,7 @@ class CHORDENGINE_AU_CLASS final : public ausdk::MusicDeviceBase, public chorden
 {
 public:
     explicit CHORDENGINE_AU_CLASS(AudioComponentInstance instance)
-        : ausdk::MusicDeviceBase(instance, 0, 1), processor_(CHORDENGINE_AU_INSTRUMENT != 0)
+        : ausdk::MusicDeviceBase(instance, 0, 1), processor_(CHORDENGINE_AU_INSTRUMENT != 0, CHORDENGINE_INTERNAL_AUDIO_DEFAULT_ON != 0)
     {
         input_.reserve(ChordEngineAudioProcessor::midiEventCapacity);
     }
@@ -350,6 +350,11 @@ public:
     // ---- EditorHost ------------------------------------------------------------------
     ChordEngineAudioProcessor& processor() override { return processor_; }
     bool requestEditorSize(int, int) override { return false; } // AU views resize themselves
+    void settingsChanged() override
+    {
+        // The state is new: hosts listening to it know the project changed.
+        PropertyChanged(kAudioUnitProperty_ClassInfo, kAudioUnitScope_Global, 0);
+    }
     std::string hostName() const override
     {
         NSString* name = NSProcessInfo.processInfo.processName;

@@ -69,6 +69,9 @@ private:
     bool buildNotes(int triggerNote, NoteSet& notes) const noexcept;
     void releaseVoice(std::size_t channel, std::size_t trigger, int sampleOffset,
                       CoreResult& result) noexcept;
+    // Ends a voice at once, whatever the sustain pedal does.
+    void endVoice(std::size_t channel, std::size_t trigger, int sampleOffset,
+                  CoreResult& result) noexcept;
     void releaseSustained(int sampleOffset, CoreResult& result) noexcept;
     void panic(int sampleOffset, CoreResult& result) noexcept;
     void addPitchOwner(std::size_t channel, std::uint8_t pitch) noexcept;

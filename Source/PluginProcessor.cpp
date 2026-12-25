@@ -9,6 +9,24 @@
 
 namespace
 {
+#if CHORDENGINE_ISOLATED_LICENSING
+// Test builds never reach the account server: a request gets no answer, and a
+// test delivers the reply it needs itself (LicensingBoundary::deliver...).
+class SilentAuthService final : public chordengine::licensing::AuthService
+{
+public:
+    void start(const std::string&, const std::string&, const std::string&, const std::string&, Callback) override {}
+    void poll(const std::string&, Callback) override {}
+    void entitlements(const std::string&, Callback) override {}
+    void logout(const std::string&, Callback) override {}
+    void activateLicense(const std::string&, const std::string&, const std::string&, const std::string&,
+                         const std::string&, const std::string&, Callback) override {}
+};
+using ProcessorAuthService = SilentAuthService;
+#else
+using ProcessorAuthService = chordengine::licensing::MusicProdAuthService;
+#endif
+
 constexpr std::uint64_t keyMask = 0xfull;
 constexpr std::uint64_t scaleMask = 0xfull << 4;
 constexpr std::uint64_t presetMask = 0xfull << 8;
@@ -49,8 +67,8 @@ chordengine::core::CoreConfiguration decodeConfiguration(std::uint64_t bits) noe
 }
 }
 
-ChordEngineAudioProcessor::ChordEngineAudioProcessor(bool withAudioOutput)
-    : hasAudioOutput_(withAudioOutput)
+ChordEngineAudioProcessor::ChordEngineAudioProcessor(bool withAudioOutput, bool internalAudioOn)
+    : hasAudioOutput_(withAudioOutput), internalAudioEnabled_(internalAudioOn)
 {
     blockOutput_.reserve(midiEventCapacity);
     configurationBits_.store(encodeConfiguration(core_.configuration()), std::memory_order_relaxed);
@@ -63,7 +81,7 @@ ChordEngineAudioProcessor::ChordEngineAudioProcessor(bool withAudioOutput)
     isolatedLicensingDir_ = storageDir;
    #endif
     licensing_ = std::make_unique<chordengine::licensing::LicensingRuntime>(
-        std::make_unique<chordengine::licensing::MusicProdAuthService>(),
+        std::make_unique<ProcessorAuthService>(),
         nullptr,
         storageDir / "auth.json");
     licensing_->setGateSink([this](bool open) { setLicensingGateOpen(open); });
@@ -407,6 +425,7 @@ void ChordEngineAudioProcessor::resetRecorderCapture() noexcept
     recorderOpenNoteCount_ = 0;
     recorderStartSample_ = 0;
     recorderLastTick_ = 0;
+    recorderLastNoteOnTick_ = -1;
     recorderOverflow_ = false;
     recorderOverflowed_.store(false, std::memory_order_release);
     for (auto& note : recorderOpenNotes_)
@@ -420,12 +439,9 @@ bool ChordEngineAudioProcessor::finalizeRecorderTake() noexcept
     {
         if (!note.active)
             continue;
+        // recordGeneratedEvent keeps room for these.
         if (recorderEventCount_ >= recorderEventBuffer_.size())
-        {
-            recorderOverflow_ = true;
-            recorderOverflowed_.store(true, std::memory_order_release);
             break;
-        }
         RecorderMidiEvent releaseEvent;
         releaseEvent.tick = std::max(note.startTick + 12, stopTick);
         releaseEvent.channel = static_cast<std::uint8_t>(note.channel);
@@ -435,18 +451,20 @@ bool ChordEngineAudioProcessor::finalizeRecorderTake() noexcept
         note.active = false;
     }
     recorderOpenNoteCount_ = 0;
-    if (recorderOverflow_ || recorderEventCount_ == 0)
+    if (recorderEventCount_ == 0)
     {
         resetRecorderCapture();
         return false;
     }
+    const bool reachedLimit = recorderOverflow_;
     while (recorderTakeAccess_.test_and_set(std::memory_order_acquire))
         std::this_thread::yield();
     const auto previousTakeCount = recorderTakeCountInternal_.load(std::memory_order_relaxed);
+    // Swaps, not copies: every buffer has the same preallocated size, and the
+    // audio thread runs this when the host stops recording.
     for (std::size_t takeIndex = std::min<std::size_t>(previousTakeCount, 2); takeIndex > 0; --takeIndex)
-        recorderTakes_[takeIndex] = recorderTakes_[takeIndex - 1];
-    for (std::size_t index = 0; index < recorderEventCount_; ++index)
-        recorderTakes_[0].events[index] = recorderEventBuffer_[index];
+        std::swap(recorderTakes_[takeIndex], recorderTakes_[takeIndex - 1]);
+    recorderTakes_[0].events.swap(recorderEventBuffer_);
     recorderTakes_[0].eventCount = recorderEventCount_;
     recorderTakes_[0].tempoBpm = recorderTempoBpm_;
     recorderTakes_[0].anchor = recorderAnchor_;
@@ -458,6 +476,8 @@ bool ChordEngineAudioProcessor::finalizeRecorderTake() noexcept
     recorderTakeCount_.store(static_cast<std::uint8_t>(takeCount), std::memory_order_release);
     recorderTakeAccess_.clear(std::memory_order_release);
     resetRecorderCapture();
+    // The editor keeps saying why the take ends early, until the next arm.
+    recorderOverflowed_.store(reachedLimit, std::memory_order_release);
     return true;
 }
 
@@ -585,6 +605,7 @@ void ChordEngineAudioProcessor::recordGeneratedEvent(const chordengine::midi::No
             recorderTempoBpm_ = 120.0;
         recorderEventCount_ = 0;
         recorderLastTick_ = 0;
+        recorderLastNoteOnTick_ = -1;
         recorderOpenNoteCount_ = 0;
         recorderOverflow_ = false;
         recorderOverflowed_.store(false, std::memory_order_release);
@@ -594,15 +615,8 @@ void ChordEngineAudioProcessor::recordGeneratedEvent(const chordengine::midi::No
         recorderState_.store(2, std::memory_order_release);
         state = 2;
     }
-    if (state != 2 || recorderOverflow_)
+    if (state != 2)
     {
-        recorderCaptureAccess_.clear(std::memory_order_release);
-        return;
-    }
-    if (recorderEventCount_ >= recorderEventBuffer_.size())
-    {
-        recorderOverflow_ = true;
-        recorderOverflowed_.store(true, std::memory_order_release);
         recorderCaptureAccess_.clear(std::memory_order_release);
         return;
     }
@@ -613,8 +627,28 @@ void ChordEngineAudioProcessor::recordGeneratedEvent(const chordengine::midi::No
     const auto computedTicks = static_cast<std::int64_t>(static_cast<double>(sampleDelta)
         * recorderTempoBpm_ * 960.0 / (60.0 * std::max(1.0, recorderSampleRate_)));
     const auto ticks = std::max(recorderLastTick_, computedTicks);
-    recorderLastTick_ = ticks;
     const bool noteOn = event.kind == chordengine::midi::NoteEvent::Kind::noteOn;
+    // The length limit. Every open note keeps room for its note-off, and a new
+    // chord starts only when all of it fits. At the limit no more notes are
+    // taken, but the held ones still get their own note-offs, and the take is
+    // kept.
+    const auto openNote = std::find_if(recorderOpenNotes_.begin(), recorderOpenNotes_.end(),
+                                       [&event](const RecorderNote& open)
+                                       { return open.active && open.channel == event.channel && open.note == event.note; });
+    const auto used = recorderEventCount_ + recorderOpenNoteCount_;
+    const bool newChord = noteOn && ticks != recorderLastNoteOnTick_;
+    const std::size_t needed = noteOn ? (newChord ? 2 * maximumChordNotes : 2)
+        : openNote == recorderOpenNotes_.end() ? 1 : 0;
+    if ((recorderOverflow_ && needed > 0) || used + needed > recorderEventBuffer_.size())
+    {
+        recorderOverflow_ = true;
+        recorderOverflowed_.store(true, std::memory_order_release);
+        recorderCaptureAccess_.clear(std::memory_order_release);
+        return;
+    }
+    if (noteOn)
+        recorderLastNoteOnTick_ = ticks;
+    recorderLastTick_ = ticks;
     RecorderMidiEvent capturedEvent;
     capturedEvent.tick = ticks;
     capturedEvent.channel = event.channel;
@@ -942,6 +976,17 @@ void ChordEngineAudioProcessor::processBlock(const chordengine::audio::AudioBloc
     drainUiMidi(midi);
     auto& output = blockOutput_;
     output.clear();
+    if (wasBypassed_)
+    {
+        // Bypass was switched off: from here a key release belongs to a chord,
+        // so notes that passed through end now.
+        wasBypassed_ = false;
+        for (std::size_t channel = 0; channel < passedThroughNotes_.size(); ++channel)
+            for (std::size_t note = 0; note < 128; ++note)
+                if (passedThroughNotes_[channel].test(note))
+                    output.add(MidiEvent::noteOff(0, static_cast<int>(channel) + 1, static_cast<int>(note)));
+        passedThroughNotes_ = {};
+    }
     auto& result = coreResult_;
     for (const auto& message : midi)
     {
@@ -1022,6 +1067,54 @@ void ChordEngineAudioProcessor::processBlock(const chordengine::audio::AudioBloc
     processedSampleCount_.fetch_add(static_cast<std::uint64_t>(audio.numSamples), std::memory_order_relaxed);
     audio.clear();
     renderInternalAudio(audio, midi);
+}
+
+void ChordEngineAudioProcessor::releaseGeneratedNotes(chordengine::midi::MidiEventList& output) noexcept
+{
+    chordengine::midi::NoteEvent event;
+    event.kind = chordengine::midi::NoteEvent::Kind::allNotesOff;
+    event.channel = 1;
+    core_.process(event, coreResult_);
+    updateNoteState(event);
+    tracker_.reset();
+    for (std::size_t index = 0; index < coreResult_.eventCount; ++index)
+    {
+        const auto& released = coreResult_.events[index];
+        updateOutputNoteState(released);
+        recordGeneratedEvent(released);
+        output.add(chordengine::midi::MidiEvent::noteOff(released.sampleOffset, released.channel, released.note));
+    }
+    // A pitch two held chords share has one note-off but several owners.
+    clearOutputNoteStates();
+}
+
+void ChordEngineAudioProcessor::processBlockBypassed(const chordengine::audio::AudioBlock& audio,
+                                                     chordengine::midi::MidiEventList& midi) noexcept
+{
+    const chordengine::audio::ScopedNoDenormals noDenormals;
+    auto& output = blockOutput_;
+    output.clear();
+    if (!wasBypassed_)
+    {
+        wasBypassed_ = true;
+        releaseGeneratedNotes(output);
+        internalSynth_.allNotesOff();
+    }
+    // A key pressed on the on-screen keyboard now must not sound later.
+    uiMidiRead_.store(uiMidiWrite_.load(std::memory_order_acquire), std::memory_order_release);
+    for (const auto& message : midi)
+    {
+        if (message.isNoteOn() || message.isNoteOff())
+            passedThroughNotes_[static_cast<std::size_t>(message.channel() - 1)].set(
+                static_cast<std::size_t>(message.noteNumber() & 0x7F), message.isNoteOn());
+        else if (message.isAllNotesOff() || message.isAllSoundOff())
+            passedThroughNotes_[static_cast<std::size_t>(message.channel() - 1)].reset();
+        output.add(message);
+    }
+    midi.swap(output);
+    audio.clear();
+    if (audio.numChannels > 0 && !internalSynth_.isSilent())
+        internalSynth_.render(audio, 0, audio.numSamples);
 }
 
 void ChordEngineAudioProcessor::renderInternalAudio(const chordengine::audio::AudioBlock& audio,

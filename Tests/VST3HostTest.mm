@@ -13,9 +13,14 @@
 //   MIDI        a note produces the four-note chord on the event output;
 //               sustain through the CC parameter holds the chord; real-time
 //               safe (RtProbe) when the probe is injected
+//   bypass      switching it on or off with a chord held leaves no note on
+//   dirty       a setting changed in the editor reaches IComponentHandler2
 // =============================================================================
+#import <AppKit/AppKit.h>
+#import <objc/runtime.h>
 #import <Foundation/Foundation.h>
 
+#include "pluginterfaces/gui/iplugview.h"
 #include "pluginterfaces/vst/ivstaudioprocessor.h"
 #include "pluginterfaces/vst/ivstcomponent.h"
 #include "pluginterfaces/vst/ivsteditcontroller.h"
@@ -29,9 +34,11 @@
 
 #include <dlfcn.h>
 
+#include <array>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <numeric>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -39,9 +46,78 @@
 using namespace Steinberg;
 using namespace Steinberg::Vst;
 
+namespace Steinberg
+{
+DEF_CLASS_IID(IPlugView)
+}
+
 namespace
 {
 int failures = 0;
+
+// A host that listens to "the project changed".
+struct DirtyHandler final : IComponentHandler, IComponentHandler2
+{
+    int dirty = 0;
+    tresult PLUGIN_API queryInterface(const TUID iid, void** object) override
+    {
+        QUERY_INTERFACE(iid, object, IComponentHandler::iid, IComponentHandler)
+        QUERY_INTERFACE(iid, object, IComponentHandler2::iid, IComponentHandler2)
+        *object = nullptr;
+        return kNoInterface;
+    }
+    uint32 PLUGIN_API addRef() override { return 1; }
+    uint32 PLUGIN_API release() override { return 1; }
+    tresult PLUGIN_API beginEdit(ParamID) override { return kResultOk; }
+    tresult PLUGIN_API performEdit(ParamID, ParamValue) override { return kResultOk; }
+    tresult PLUGIN_API endEdit(ParamID) override { return kResultOk; }
+    tresult PLUGIN_API restartComponent(int32) override { return kResultOk; }
+    tresult PLUGIN_API setDirty(TBool state) override
+    {
+        dirty += state ? 1 : 0;
+        return kResultOk;
+    }
+    tresult PLUGIN_API requestOpenEditor(FIDString) override { return kResultOk; }
+    tresult PLUGIN_API startGroupEdit() override { return kResultOk; }
+    tresult PLUGIN_API finishGroupEdit() override { return kResultOk; }
+};
+
+// The real bundles check for updates when their editor opens. A test asks no
+// server: without a web address the request fails at once, as when offline.
+void takeOffline()
+{
+    Method method = class_getClassMethod(NSURL.class, @selector(URLWithString:));
+    using Original = NSURL* (*)(id, SEL, NSString*);
+    static auto original = reinterpret_cast<Original>(method_getImplementation(method));
+    method_setImplementation(method, imp_implementationWithBlock(^NSURL*(id self, NSString* text) {
+        return [text hasPrefix:@"http"] ? nil : original(self, @selector(URLWithString:), text);
+    }));
+}
+
+NSView* findControl(NSView* view, NSString* identifier)
+{
+    if ([view.identifier isEqualToString:identifier])
+        return view;
+    for (NSView* child in view.subviews)
+        if (NSView* found = findControl(child, identifier))
+            return found;
+    return nil;
+}
+
+bool clickControl(NSWindow* window, NSString* identifier)
+{
+    NSView* control = findControl(window.contentView, identifier);
+    if (control == nil || control.isHiddenOrHasHiddenAncestor)
+        return false;
+    const NSPoint point = [control convertPoint:NSMakePoint(NSMidX(control.bounds), NSMidY(control.bounds)) toView:nil];
+    for (const auto type : { NSEventTypeLeftMouseDown, NSEventTypeLeftMouseUp })
+    {
+        NSEvent* event = [NSEvent mouseEventWithType:type location:point modifierFlags:0 timestamp:0 windowNumber:0
+                                             context:nil eventNumber:0 clickCount:1 pressure:1];
+        type == NSEventTypeLeftMouseDown ? [control mouseDown:event] : [control mouseUp:event];
+    }
+    return true;
+}
 void check(bool ok, const std::string& what)
 {
     std::printf("%s %s\n", ok ? "PASS" : "FAIL", what.c_str());
@@ -259,6 +335,82 @@ int main(int argc, const char* argv[])
                       + std::to_string(locks() - locksBefore) + " locks)");
         else
             std::printf("NOTE real-time probe not injected; the RT check runs in the CTest variant\n");
+
+        // ---- bypass with a chord held (0.6.2) --------------------------------------------------
+        {
+            std::array<int, 128> on {};
+            const auto run = [&](double bypass, int key, bool down) // bypass < 0: no change; key < 0: none
+            {
+                inputEvents.clear();
+                outputEvents.clear();
+                inputChanges.clearQueue();
+                int32 index = 0, point = 0;
+                if (bypass >= 0.0)
+                    if (auto* queue = inputChanges.addParameterData(0x62797073, index))
+                        queue->addPoint(0, bypass, point);
+                if (key >= 0)
+                {
+                    Event event {};
+                    event.type = down ? Event::kNoteOnEvent : Event::kNoteOffEvent;
+                    event.noteOn.pitch = static_cast<int16>(key);
+                    if (down)
+                        event.noteOn.velocity = 0.8f;
+                    event.noteOn.noteId = -1;
+                    inputEvents.addEvent(event);
+                }
+                processor->process(data);
+                for (int32 i = 0; i < outputEvents.getEventCount(); ++i)
+                {
+                    Event event {};
+                    outputEvents.getEvent(i, event);
+                    if (event.type == Event::kNoteOnEvent)
+                        on[static_cast<std::size_t>(event.noteOn.pitch)] = 1;
+                    else if (event.type == Event::kNoteOffEvent)
+                        on[static_cast<std::size_t>(event.noteOff.pitch)] = 0;
+                }
+                return std::accumulate(on.begin(), on.end(), 0);
+            };
+            for (int key = 48; key < 72; ++key)
+                run(-1.0, key, false);
+            check(run(-1.0, 60, true) == 4, "bypass: a chord is held");
+            check(run(1.0, -1, false) == 0, "bypass on: every chord note gets its note-off");
+            run(-1.0, 60, false);
+            check(run(-1.0, 65, true) == 1, "bypassed: notes pass through");
+            check(run(0.0, -1, false) == 0, "bypass off: nothing hangs");
+            run(-1.0, 65, false);
+            check(run(-1.0, 60, true) == 4 && run(-1.0, 60, false) == 0, "bypass off: chords play and end");
+            // The host may also switch it from its UI thread.
+            run(-1.0, 60, true);
+            controller->setParamNormalized(0x62797073, 1.0);
+            check(run(-1.0, -1, false) == 0, "bypass through the controller ends the chord too");
+            controller->setParamNormalized(0x62797073, 0.0);
+            run(-1.0, 60, false);
+        }
+
+        // ---- a change in the editor marks the project as changed (0.6.2) ------------------------
+        {
+            takeOffline();
+            [NSApplication sharedApplication];
+            DirtyHandler handler;
+            controller->setComponentHandler(&handler);
+            IPlugView* view = controller->createView(ViewType::kEditor);
+            NSWindow* window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 800, 800) styleMask:0
+                                                             backing:NSBackingStoreBuffered defer:YES]; // never shown
+            window.releasedWhenClosed = NO;
+            check(view != nullptr && view->attached((__bridge void*) window.contentView, kPlatformTypeNSView) == kResultTrue,
+                  "the editor opens");
+            const auto before = stateOf(component);
+            check(handler.dirty == 0, "opening the editor changes nothing");
+            check(clickControl(window, @"octave-up") && stateOf(component) != before && handler.dirty == 1,
+                  "octave up tells the host the project changed (setDirty)");
+            check(clickControl(window, @"preset-next") && handler.dirty == 2, "next preset does too");
+            const auto changed = stateOf(component);
+            setStateBytes(component, changed);
+            check(handler.dirty == 2, "loading a state does not");
+            view->removed();
+            view->release();
+            controller->setComponentHandler(nullptr);
+        }
 
         processor->setProcessing(false);
         component->setActive(false);

@@ -240,9 +240,25 @@ int main()
     core.reset();
     core.process(controller(1, 64, 127));
     core.process(note(NoteEvent::Kind::noteOn, 1, 60, 90));
-    const auto ambiguousRetrigger = core.process(note(NoteEvent::Kind::noteOn, 1, 60, 90));
-    require(ambiguousRetrigger.unresolved && ambiguousRetrigger.eventCount == 0,
-            "retrigger-under-sustain source ambiguity remains explicitly unresolved");
+    // A key repeated under the pedal strikes again (0.6.2): note-offs for the
+    // old chord, then the new chord.
+    const auto expectStrikeAgain = [](const chordengine::core::CoreResult& result, const char* message)
+    {
+        require(!result.unresolved && result.eventCount == 8, message);
+        for (std::size_t index = 0; index < 8; ++index)
+            require(result.events[index].kind == (index < 4 ? NoteEvent::Kind::noteOff : NoteEvent::Kind::noteOn), message);
+    };
+    expectStrikeAgain(core.process(note(NoteEvent::Kind::noteOn, 1, 60, 90)),
+                      "a repeated note-on under the pedal restarts the chord");
+    core.process(note(NoteEvent::Kind::noteOff, 1, 60));
+    expectStrikeAgain(core.process(note(NoteEvent::Kind::noteOn, 1, 60, 90)),
+                      "a released key played again under the pedal restarts the chord");
+    require(!core.voiceSustained(1, 60), "the repeated key holds its own chord");
+    const auto pedalUpHeld = core.process(controller(1, 64, 0));
+    require(pedalUpHeld.eventCount == 0 && core.activeVoiceCount() == 1,
+            "lifting the pedal keeps the chord of a key that is still held");
+    require(core.process(note(NoteEvent::Kind::noteOff, 1, 60)).eventCount == 4 && core.activeVoiceCount() == 0,
+            "the key release then ends it");
 
     core.reset();
     const auto deterministicA = core.process(note(NoteEvent::Kind::noteOn, 7, 60, 99, 9));

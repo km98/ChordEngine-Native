@@ -3,6 +3,8 @@
 #import <Foundation/Foundation.h>
 #include <CommonCrypto/CommonDigest.h>
 #include <Security/SecRandom.h>
+#include <fcntl.h>
+#include <sys/file.h>
 #include <unistd.h>
 #include <mach/mach_time.h>
 #include <pthread.h>
@@ -178,6 +180,33 @@ std::int64_t fileModificationTimeMs(const std::filesystem::path& path)
         return 0;
     return static_cast<std::int64_t>(info.st_mtimespec.tv_sec) * 1000
          + static_cast<std::int64_t>(info.st_mtimespec.tv_nsec / 1000000);
+}
+
+FileLock::FileLock(const std::filesystem::path& file)
+{
+    std::error_code error;
+    std::filesystem::create_directories(file.parent_path(), error);
+    auto path = file;
+    path += ".lock";
+    const int descriptor = ::open(path.c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0600);
+    if (descriptor < 0)
+        return;
+    for (int waited = 0; ::flock(descriptor, LOCK_EX | LOCK_NB) != 0; ++waited)
+    {
+        if (waited >= maximumWaitMs)
+        {
+            ::close(descriptor);
+            return;
+        }
+        ::usleep(1000);
+    }
+    handle_ = descriptor;
+}
+
+FileLock::~FileLock()
+{
+    if (handle_ >= 0)
+        ::close(static_cast<int>(handle_)); // releases the lock
 }
 
 // ---- HTTP -------------------------------------------------------------------

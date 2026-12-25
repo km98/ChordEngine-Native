@@ -410,16 +410,17 @@ public:
         }
         const int samples = std::max<int32>(0, data.numSamples);
 
-        if (bypassed_)
+        // The bypass switch arrives as a parameter change, through
+        // setParamNormalized or with a state; the processor sees the change
+        // here, between two blocks, and ends what was sounding.
+        const int audioChannels = samples > 0 ? channelCount : 0;
+        if (samples > 0 || !events_.empty())
         {
-            // Bypassed: the input MIDI passes through and the output is silent.
-            for (int c = 0; c < channelCount; ++c)
-                std::fill(channels[static_cast<std::size_t>(c)], channels[static_cast<std::size_t>(c)] + samples, 0.0f);
+            if (bypassed_)
+                processor_.processBlockBypassed({ channels.data(), audioChannels, samples }, events_);
+            else
+                processor_.processBlock({ channels.data(), audioChannels, samples }, events_, transport);
         }
-        else if (samples > 0)
-            processor_.processBlock({ channels.data(), channelCount, samples }, events_, transport);
-        else if (!events_.empty())
-            processor_.processBlock({ channels.data(), 0, 0 }, events_, transport);
 
         if (data.numOutputs > 0)
             data.outputs[0].silenceFlags = processor_.internalAudioEnabled() ? 0 : ((1ull << channelCount) - 1);
@@ -533,6 +534,18 @@ public:
     bool requestEditorSize(int width, int height) override
     {
         return activeView_ != nullptr && activeView_->resizeTo(width, height);
+    }
+    void settingsChanged() override
+    {
+        // "The project has unsaved changes" for settings that are not
+        // parameters. Hosts without IComponentHandler2 have no such call.
+        IComponentHandler2* handler = nullptr;
+        if (handler_ != nullptr && handler_->queryInterface(IComponentHandler2::iid, reinterpret_cast<void**>(&handler)) == kResultOk
+            && handler != nullptr)
+        {
+            handler->setDirty(true);
+            handler->release();
+        }
     }
     std::string hostName() const override
     {

@@ -308,6 +308,40 @@ int main(int argc, const char* argv[])
             chordengine::ui::detachEditorView(editor);
         }
 
+        // 0.6.2: a take at the length limit, and the page after the trial
+        // (signed out, linking, signed in without access, and INFO).
+        {
+            ChordEngineAudioProcessor processor(false);
+            processor.prepareToPlay(44100.0, 512);
+            SnapshotHost host(processor);
+            chordengine::ui::EditorOptions options;
+            options.storageDirectory = stateDirectory;
+            NSView* editor = chordengine::ui::createEditorViewWithOptions(host, 800, 800, std::move(options));
+            processor.armRecorder();
+            for (int chord = 0; chord < 10000 && !processor.isRecorderOverflowed(); ++chord)
+                runBlock(processor, { MidiEvent::noteOn(0, 1, 60, 100), MidiEvent::noteOff(256, 1, 60) });
+            processor.stopRecorder();
+            ok = snapshot(editor, 800, 800, "-take-limit") && ok;
+
+            using chordengine::licensing::HttpReply;
+            using chordengine::platform::Json;
+            auto& runtime = processor.licensing();
+            for (double elapsed = 0.0; elapsed <= chordengine::licensing::trialTotalMs + 1000.0; elapsed += 1000.0)
+                runtime.tick(1000.0, chordengine::platform::currentTimeMillis());
+            ok = snapshot(editor, 800, 800, "-expired") && ok;
+            runtime.boundary().signInButtonClicked();
+            runtime.boundary().deliverAuthStartReply(
+                HttpReply { 200, Json::object().set("device_code", "device").set("user_code", "ABCD-1234"), true });
+            ok = snapshot(editor, 800, 800, "-expired-linking") && ok;
+            runtime.boundary().deliverAuthPollReply(
+                HttpReply { 200, Json::object().set("status", "approved").set("token", "snapshot"), true });
+            ok = snapshot(editor, 800, 800, "-expired-signed-in") && ok;
+            ok = snapshot(editor, 640, 640, "-expired-signed-in") && ok;
+            ok = chordengine::ui::clickEditorControl(editor, "trial-gate-sign-in") && ok;
+            ok = snapshot(editor, 800, 800, "-expired-info") && ok;
+            chordengine::ui::detachEditorView(editor);
+        }
+
         {
             const auto packState = outDir / "SnapshotPackState";
             fs::remove_all(packState);

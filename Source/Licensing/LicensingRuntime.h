@@ -24,6 +24,8 @@ namespace chordengine::licensing
 //   * prepareToPlay and editor-open request an immediate re-check, so a
 //     lapsed Music-Prod+ membership falls back to the trial without waiting
 //     for the next periodic check.
+//   * A sign-in or sign-out in any instance reaches all of them within about
+//     a second, window open or not (they share auth.json).
 //   * The remaining trial budget is persisted, so neither reopening the
 //     editor nor reloading the plug-in restarts the trial.
 //
@@ -62,6 +64,8 @@ public:
     const LicensingBoundary& boundary() const noexcept { return boundary_; }
 
     static constexpr double recheckIntervalMs = 60.0 * 1000.0;
+    // How often the auth file is checked for another instance's sign-in.
+    static constexpr double fileCheckIntervalMs = 1000.0;
 
 private:
     void timerCallback();
@@ -73,6 +77,7 @@ private:
     std::atomic<bool> recheckRequested_ { false };
     std::int64_t lastRecheckMs_ = 0;
     double lastTimerMs_ = 0.0;
+    double sinceFileCheckMs_ = 0.0;
     platform::RepeatingTimer timer_;
 };
 } // namespace chordengine::licensing

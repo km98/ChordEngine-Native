@@ -39,7 +39,7 @@ if(APPLE)
     add_executable(ChordEngineAUProbe AUProbe.mm)
     target_compile_options(ChordEngineAUProbe PRIVATE -fobjc-arc)
     target_link_libraries(ChordEngineAUProbe PRIVATE "-framework AudioToolbox" "-framework AudioUnit"
-                                                     "-framework CoreMIDI" "-framework Foundation")
+                                                     "-framework CoreMIDI" "-framework Foundation" "-framework AppKit")
 endif()
 
 # The Windows editor: the controller and the Direct2D window driven through
@@ -124,7 +124,8 @@ if(APPLE)
              COMMAND ChordEngineAUProbe --validate $<TARGET_BUNDLE_DIR:ChordEngineInstrumentAU>
                      --fixture ${CHORDENGINE_TEST_DIR}/Fixtures/State051/au-instrument-custom.aupreset
                      --expect [=[keyIndex="3"]=] --expect [=[internalSound="bass"]=] --expect [=[followHostRecord="on"]=]
-                     --fixture ${CHORDENGINE_TEST_DIR}/Fixtures/State051/au-instrument-default.aupreset)
+                     --fixture ${CHORDENGINE_TEST_DIR}/Fixtures/State051/au-instrument-default.aupreset
+                     --expect [=[internalAudio="on"]=])
     set_tests_properties(ChordEngineAUValidateMidiFx ChordEngineAUValidateInstrument PROPERTIES
         ENVIRONMENT "CFFIXED_USER_HOME=${CMAKE_BINARY_DIR}/TestHome/au")
 
@@ -144,7 +145,8 @@ if(APPLE)
         target_include_directories(ChordEngineVST3HostTest PRIVATE ${S})
         target_compile_definitions(ChordEngineVST3HostTest PRIVATE RELEASE=1 ${CHORDENGINE_VERSION_DEFINITIONS})
         target_compile_options(ChordEngineVST3HostTest PRIVATE -fobjc-arc -w)
-        target_link_libraries(ChordEngineVST3HostTest PRIVATE "-framework Foundation" "-framework CoreFoundation")
+        target_link_libraries(ChordEngineVST3HostTest PRIVATE "-framework Foundation" "-framework CoreFoundation"
+                                                              "-framework AppKit")
         set_source_files_properties(VST3HostTest.mm PROPERTIES COMPILE_OPTIONS -fobjc-arc)
         add_test(NAME ChordEngineVST3HostTest
                  COMMAND ChordEngineVST3HostTest $<TARGET_BUNDLE_DIR:ChordEngineVST3> ${CHORDENGINE_TEST_DIR}/Fixtures)

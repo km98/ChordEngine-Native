@@ -251,6 +251,34 @@ std::int64_t fileModificationTimeMs(const std::filesystem::path& path)
     return static_cast<std::int64_t>((time.QuadPart - 116444736000000000ULL) / 10000ULL);
 }
 
+FileLock::FileLock(const std::filesystem::path& file)
+{
+    std::error_code error;
+    std::filesystem::create_directories(file.parent_path(), error);
+    auto path = file;
+    path += L".lock";
+    for (int waited = 0; waited < maximumWaitMs; waited += 5)
+    {
+        // Share mode 0: only one process has it open at a time.
+        const HANDLE handle = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS,
+                                          FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (handle != INVALID_HANDLE_VALUE)
+        {
+            handle_ = reinterpret_cast<std::intptr_t>(handle);
+            return;
+        }
+        if (GetLastError() != ERROR_SHARING_VIOLATION)
+            return;
+        Sleep(5);
+    }
+}
+
+FileLock::~FileLock()
+{
+    if (handle_ != -1)
+        CloseHandle(reinterpret_cast<HANDLE>(handle_));
+}
+
 // ---- HTTP (WinHTTP) ------------------------------------------------------------
 HttpResponse httpRequest(const HttpRequest& request)
 {

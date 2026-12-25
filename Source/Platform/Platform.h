@@ -47,6 +47,22 @@ bool writeFileAtomically(const std::filesystem::path& path, const std::string& b
 // The last-write time in ms since 1970 (0 when the file does not exist).
 std::int64_t fileModificationTimeMs(const std::filesystem::path& path);
 
+// Held while a file shared with other processes (another DAW) is read and
+// written back. Uses "<file>.lock" beside it. Waits a moment at most: after
+// that the caller carries on without the lock, so nothing can hang on it.
+class FileLock
+{
+public:
+    explicit FileLock(const std::filesystem::path& file);
+    ~FileLock();
+    FileLock(const FileLock&) = delete;
+    FileLock& operator=(const FileLock&) = delete;
+    static constexpr int maximumWaitMs = 100;
+
+private:
+    std::intptr_t handle_ = -1;
+};
+
 // ---- HTTP ------------------------------------------------------------------
 struct HttpRequest
 {
