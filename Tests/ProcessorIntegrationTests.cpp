@@ -1522,7 +1522,7 @@ int main()
         require(taken.empty() && queue.push(noteOn(1, 60, 1)), "midi queue: clear empties it");
         queue.clear();
 
-        constexpr int perThread = 100000;
+        static constexpr int perThread = 100000;
         std::array<int, 2> next {}; // the next value expected from each sender
         std::vector<std::thread> senders;
         std::atomic<int> sending { 2 };
