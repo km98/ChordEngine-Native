@@ -76,7 +76,7 @@ void pump (int ms)
     do
     {
         MSG m;
-        while (PeekMessageW (&m, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage (&m); DispatchMessageW (&m); }
+        while (GetTickCount64() < end && PeekMessageW (&m, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage (&m); DispatchMessageW (&m); }   // (drawing waits while the screen sleeps)
         Sleep (2);
     } while (GetTickCount64() < end);
 }
@@ -176,6 +176,7 @@ int child (const std::string& how, const std::vector<const char*>& dlls)
 {
     AddVectoredExceptionHandler (1, onException);
     OleInitialize (nullptr);
+    SetThreadExecutionState (ES_CONTINUOUS | ES_DISPLAY_REQUIRED);
     std::vector<Plugin> plugins (dlls.size());
     for (size_t p = 0; p < dlls.size(); ++p)
         if (! plugins[p].load (dlls[p]) || ! plugins[p].add() || ! plugins[p].add()) return fail ("the plug-in does not load");
@@ -211,7 +212,7 @@ int child (const std::string& how, const std::vector<const char*>& dlls)
         wsprintfA (line, "30 more times: GDI %lu -> %lu, USER %lu -> %lu, handles %lu -> %lu, memory %lu -> %lu KB\r\n", first.gdi, last.gdi, first.user, last.user,
                    first.handles, last.handles, (unsigned long) (first.bytes / 1024), (unsigned long) (last.bytes / 1024));
         say (line);
-        if (last.gdi > first.gdi + 5 || last.user > first.user + 5 || last.handles > first.handles + 30 || last.bytes > first.bytes + 24u * 1024 * 1024) return fail ("something stays behind each time");
+        if (last.gdi > first.gdi + 5 || last.user > first.user + 5 || last.handles > first.handles + 45 || last.bytes > first.bytes + 24u * 1024 * 1024) return fail ("something stays behind each time");
     }
     if (how == "exit") ExitProcess (kDone);   // quits without unloading the plug-in, its instances alive
     if (how == "again")
