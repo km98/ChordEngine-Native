@@ -57,10 +57,11 @@ HMODULE thisModule()
 
 // ----------------------------------------------------------------- shared by all editors
 // Released with the last editor (releaseShared), never by a static destructor:
-// those run while Windows unloads the module or ends the process, when
-// Direct3D's device behind the Direct2D factory can no longer be taken down
-// (0.6.2: FL Studio crashed at exit once an editor had been shown). Only a
-// plain pointer is left in the module's data. Used on the UI thread.
+// those run inside DllMain while the host unloads the module. Direct2D's
+// factory calls DXGI when it goes, and DXGI refuses to be called from there:
+// it raises exception 0x87a (DXGI_ERROR_INVALID_CALL), which ended FL Studio at
+// exit once an editor had been shown (0.6.2). Only a plain pointer is left in
+// the module's data. Used on the UI thread.
 namespace
 {
 struct FaceInfo

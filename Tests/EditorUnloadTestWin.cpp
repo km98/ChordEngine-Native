@@ -223,7 +223,8 @@ int child (const std::string& how, const std::vector<const char*>& dlls)
     for (auto& p : plugins) p.unload();   // "unload", "cycles", "again"
     pump (50);
     OleUninitialize();
-    say ("unloaded\r\n");
+    // A plug-in may keep itself loaded until its last request is over; then it goes with the process.
+    for (const char* dll : dlls) say (GetModuleHandleA (dll) == nullptr ? "unloaded\r\n" : "kept loaded by the plug-in\r\n");
     ExitProcess (kDone);
 }
 
