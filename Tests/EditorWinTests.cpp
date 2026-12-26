@@ -73,6 +73,7 @@ public:
     }
     ChordEngineAudioProcessor& processor() override { return *processor_; }
     bool requestEditorSize(int, int) override { return false; }
+    int smallestEditorWidth() const override { return 480; }
     std::unique_ptr<ChordEngineAudioProcessor> processor_;
 };
 
@@ -497,7 +498,7 @@ int main(int argc, char** argv)
         check(controller.isControlVisible("piano-display"), "CHORD (clicked)");
 
         // Sizes: the host resizes the window; the design scales with the aspect kept.
-        for (const int width : { 640, 800, 1280 })
+        for (const int width : { 480, 584, 640, 800, 1280 })
         {
             const int height = static_cast<int>(std::lround(width * 800.0 / 800.0));
             ui::setWinEditorPixelSize(editor, width, height);
@@ -561,6 +562,8 @@ int main(int argc, char** argv)
 
         snapshot(editor, 800, 800, "");
         snapshot(editor, 640, 640, "");
+        snapshot(editor, 584, 584, "");
+        snapshot(editor, 480, 480, "");
         snapshot(editor, 1280, 1280, "");
         runBlock(processor, { MidiEvent::noteOn(0, 1, 60, 100) });
         snapshot(editor, 800, 800, "-live");

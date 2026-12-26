@@ -257,6 +257,8 @@ int main(int argc, const char* argv[])
 
             ok = snapshot(editor, 800, 800, "") && ok;
             ok = snapshot(editor, 640, 640, "") && ok;
+            ok = snapshot(editor, 584, 584, "") && ok;
+            ok = snapshot(editor, 480, 480, "") && ok;
             ok = snapshot(editor, 1280, 1280, "") && ok;
 
             runBlock(processor, { MidiEvent::noteOn(0, 1, 60, 100) });
@@ -272,6 +274,8 @@ int main(int argc, const char* argv[])
             processor.setChordSize(ChordSize::five);
             ok = snapshot(editor, 800, 800, "-notes5") && ok;
             ok = snapshot(editor, 640, 640, "-notes5") && ok;
+            ok = snapshot(editor, 584, 584, "-notes5") && ok;
+            ok = snapshot(editor, 480, 480, "-notes5") && ok;
             ok = snapshot(editor, 1280, 1280, "-notes5") && ok;
             runBlock(processor, { MidiEvent::noteOn(0, 1, 62, 100) });
             ok = snapshot(editor, 800, 800, "-notes5-live") && ok;
@@ -296,6 +300,8 @@ int main(int argc, const char* argv[])
             {
                 ok = snapshot(editor, 800, 800, "-info") && ok;
                 ok = snapshot(editor, 640, 640, "-info") && ok;
+                ok = snapshot(editor, 584, 584, "-info") && ok;
+                ok = snapshot(editor, 480, 480, "-info") && ok;
                 ok = snapshot(editor, 1280, 1280, "-info") && ok;
                 // The activation result line with real text: signed out, the
                 // licensing boundary refuses locally and says what is missing.

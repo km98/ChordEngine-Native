@@ -345,6 +345,10 @@ public:
     // ---- EditorHost ------------------------------------------------------------------
     ChordEngineAudioProcessor& processor() override { return processor_; }
     bool requestEditorSize(int, int) override { return false; } // AU views resize themselves
+    int smallestEditorWidth() const override
+    {
+        return chordengine::ui::editorSmallestWidthFor(chordengine::ui::openingEditorWidth(nil));
+    }
     void settingsChanged() override
     {
         // The state is new: hosts listening to it know the project changed.
@@ -475,8 +479,11 @@ CHORDENGINE_AU_ENTRY(CHORDENGINE_AU_CLASS)
     UInt32 propertySize = sizeof(host);
     if (AudioUnitGetProperty(unit, kEditorHostProperty, kAudioUnitScope_Global, 0, &host, &propertySize) != noErr || host == nullptr)
         return nil;
-    return chordengine::ui::createEditorView(*static_cast<chordengine::ui::EditorHost*>(host),
-                                             chordengine::ui::editorDesignWidth,
-                                             chordengine::ui::editorDesignHeight);
+    // A new view opens at a size that fits the screen; the DAW sizes its window
+    // around it (and applies a size it saved itself afterwards).
+    int width = 0, height = 0;
+    const int opening = chordengine::ui::openingEditorWidth(nil);
+    chordengine::ui::editorSizeForWidth(opening, width, height, chordengine::ui::editorSmallestWidthFor(opening));
+    return chordengine::ui::createEditorView(*static_cast<chordengine::ui::EditorHost*>(host), width, height);
 }
 @end

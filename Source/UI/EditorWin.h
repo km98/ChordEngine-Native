@@ -51,6 +51,9 @@ void setWinEditorScaleListener(WinEditor* editor, std::function<void(float)> lis
 // Pixels per point for a window (its monitor's DPI / 96; the system DPI for
 // a null window). 1 when the process or thread is not DPI aware.
 float windowScaleFactor(void* window);
+// editorOpeningWidth() for the monitor of `window` (null: the one the DAW's
+// active window is on), with `scale` pixels per point.
+int openingEditorWidth(void* window, float scale);
 
 // Renders the editor offscreen at `scale` (1 = one pixel per point) into
 // 32-bit BGRA (premultiplied, top-down rows).

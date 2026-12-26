@@ -32,8 +32,22 @@ Saved projects, presets and settings open as before.
 - Windows: safer when a DAW unloads ChordEngine and loads it again.
 - Windows: ChordEngine now also works on a PC that does not have Microsoft's
   Visual C++ runtime installed. Before, your DAW could not load it there.
+- Mac: the installer moves older copies of ChordEngine out of the plug-in
+  folders. Logic Pro hides an instrument that is there twice. Nothing is
+  deleted: the copies are in Library/Application Support/Music-Prod/Old
+  plug-ins.
+- The window opens smaller on a small screen, so all of it is visible.
 
 ## Notes for the build
+
+- Opening size: `Source/UI/EditorGeometry.h`. 800 x 800 where it fits, 640 on
+  1366 x 768 with the taskbar, less only where 640 does not fit either (1080p
+  at 150 %), never under 480. The plug-in saves no window size itself; a size
+  the DAW saved wins. The user can still make the window any size from the
+  opening size (or 640) to 1280.
+- macOS package: `Tools/Mac/installer-scripts/postinstall`, tested by
+  `ChordEngineInstallerScript` and again, from the finished package, by
+  `PackageMacDMG.sh`.
 
 - Two or more instances share `auth.json`. An instance writes the account only
   when it signed in or out, or got a server answer about the same account;

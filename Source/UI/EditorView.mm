@@ -315,6 +315,13 @@ NSView* createEditorView(EditorHost& host, int width, int height)
     return createEditorViewWithOptions(host, width, height, EditorOptions {});
 }
 
+int openingEditorWidth(NSWindow* window)
+{
+    NSScreen* screen = window.screen ?: NSScreen.mainScreen;
+    const NSSize room = screen != nil ? screen.visibleFrame.size : NSZeroSize;
+    return editorOpeningWidth(room.width, room.height);
+}
+
 void detachEditorView(NSView* view)
 {
     if (CEEditorRootView* root = rootOf(view))

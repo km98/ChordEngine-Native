@@ -32,6 +32,8 @@
 #import <AudioUnit/AUCocoaUIView.h>
 #import <Foundation/Foundation.h>
 
+#include "UI/EditorGeometry.h"
+
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -372,6 +374,10 @@ void checkEditorAnnouncesChanges(AudioUnit unit)
     check(view != nil, "the Cocoa view opens");
     if (view == nil)
         return;
+    const NSSize room = NSScreen.mainScreen.visibleFrame.size;
+    const int opening = chordengine::ui::editorOpeningWidth(room.width, room.height);
+    check(std::lround(view.frame.size.width) == opening && std::lround(view.frame.size.height) == opening,
+          "the view opens at the size for this screen (" + std::to_string(opening) + ")");
     NSWindow* window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 800, 800) styleMask:0
                                                      backing:NSBackingStoreBuffered defer:YES];
     window.releasedWhenClosed = NO;

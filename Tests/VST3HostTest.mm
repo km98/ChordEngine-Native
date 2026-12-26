@@ -35,7 +35,11 @@
 
 #include <dlfcn.h>
 
+#include "UI/EditorGeometry.h"
+
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -419,8 +423,24 @@ int main(int argc, const char* argv[])
             NSWindow* window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 800, 800) styleMask:0
                                                              backing:NSBackingStoreBuffered defer:YES]; // never shown
             window.releasedWhenClosed = NO;
+            // It opens at the design size or what fits this screen, tells the
+            // same size after attaching, and keeps a size the host sets.
+            const NSSize room = NSScreen.mainScreen.visibleFrame.size;
+            const int opening = chordengine::ui::editorOpeningWidth(room.width, room.height);
+            ViewRect size;
+            check(view != nullptr && view->getSize(&size) == kResultTrue && size.getWidth() == opening && size.getHeight() == opening,
+                  "getSize is the opening size for this screen (" + std::to_string(opening) + ")");
             check(view != nullptr && view->attached((__bridge void*) window.contentView, kPlatformTypeNSView) == kResultTrue,
                   "the editor opens");
+            NSView* editor = window.contentView.subviews.firstObject;
+            check(view->getSize(&size) == kResultTrue && std::lround(editor.frame.size.width) == size.getWidth()
+                      && size.getWidth() <= opening, "the view has that size");
+            ViewRect saved(0, 0, 1000, 1000);
+            check(view->onSize(&saved) == kResultTrue && view->getSize(&size) == kResultTrue && size.getWidth() == 1000
+                      && std::lround(editor.frame.size.width) == 1000, "a size the host saved is used as it is");
+            ViewRect small(0, 0, 100, 100);
+            check(view->checkSizeConstraint(&small) == kResultTrue && small.getWidth() == std::min(opening, 640),
+                  "the smallest size");
             const auto before = stateOf(component);
             check(handler.dirty == 0, "opening the editor changes nothing");
             check(clickControl(window, @"octave-up") && stateOf(component) != before && handler.dirty == 1,

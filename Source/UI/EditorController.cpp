@@ -986,7 +986,8 @@ void EditorController::paint(st::Canvas& context, Rect bounds)
 void EditorController::resizeTo(float proposedWidth)
 {
     int width = 0, height = 0;
-    editorSizeForWidth(static_cast<int>(std::lround(proposedWidth)), width, height);
+    editorSizeForWidth(static_cast<int>(std::lround(proposedWidth)), width, height,
+                       host_ != nullptr ? host_->smallestEditorWidth() : editorMinimumWidth);
     if (host_ != nullptr && host_->requestEditorSize(width, height))
         return;
     root_->setSize(width, height);
@@ -1801,9 +1802,9 @@ Point EditorController::pianoKeyCentre(int note) const
     return { local.x + piano_->bounds().x, local.y + piano_->bounds().y };
 }
 
-void editorSizeForWidth(int width, int& outWidth, int& outHeight)
+void editorSizeForWidth(int width, int& outWidth, int& outHeight, int smallestWidth)
 {
-    outWidth = std::clamp(width, editorMinimumWidth, editorMaximumWidth);
+    outWidth = std::clamp(width, smallestWidth, editorMaximumWidth);
     outHeight = static_cast<int>(std::lround(outWidth * static_cast<double>(editorDesignHeight) / editorDesignWidth));
 }
 } // namespace chordengine::ui

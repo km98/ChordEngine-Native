@@ -25,6 +25,9 @@
 #include "pluginterfaces/vst/ivstcomponent.h"
 #include "pluginterfaces/vst/ivsteditcontroller.h"
 
+#include "UI/EditorGeometry.h"
+
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -100,6 +103,15 @@ public:
     int resizes = 0;
     int lastWidth = 0, lastHeight = 0;
 };
+
+// The size the editor should open with (100 %) on the monitor of `window`.
+int openingWidthOn(HWND window)
+{
+    MONITORINFO info {};
+    info.cbSize = sizeof(info);
+    GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTOPRIMARY), &info);
+    return chordengine::ui::editorOpeningWidth(info.rcWork.right - info.rcWork.left, info.rcWork.bottom - info.rcWork.top);
+}
 
 HWND createParent()
 {
@@ -317,15 +329,18 @@ int main(int argc, char** argv)
             if (scaling != nullptr)
                 check(scaling->setContentScaleFactor(1.0f) == kResultTrue, "setContentScaleFactor(1)" + r);
             ViewRect size {};
-            check(view->getSize(&size) == kResultOk && size.getWidth() == 800 && size.getHeight() == 800,
-                  "getSize is the 800 x 800 design" + r);
+            // 800 x 800, or what fits the monitor the test runs on.
+            const int opening = openingWidthOn(parent);
+            std::printf("opening size on this screen: %d\n", opening);
+            check(view->getSize(&size) == kResultOk && size.getWidth() == opening && size.getHeight() == opening,
+                  "getSize is the design size, or what fits this screen (" + std::to_string(size.getWidth()) + ")" + r);
             check(view->canResize() == kResultTrue, "the view is resizable" + r);
             check(view->attached(parent, kPlatformTypeHWND) == kResultOk, "attached(HWND)" + r);
             pump(250);
             HWND child = editorChild(parent);
             check(child != nullptr, "the editor window is a child of the host window" + r);
             if (child != nullptr)
-                check(clientSize(child).cx == 800 && clientSize(child).cy == 800, "the editor window is 800 x 800" + r);
+                check(clientSize(child).cx == opening && clientSize(child).cy == opening, "the editor window has that size" + r);
             HWND field = child != nullptr ? FindWindowExW(child, nullptr, L"EDIT", nullptr) : nullptr;
             check(field != nullptr, "the licence key field exists" + r);
 
@@ -355,7 +370,8 @@ int main(int argc, char** argv)
                     check(clientSize(child).cx == 1500, "150 %: the window is resized" + r);
                 ViewRect scaledMin(0, 0, 10, 10);
                 view->checkSizeConstraint(&scaledMin);
-                check(scaledMin.getWidth() == 960, "150 %: the minimum is 640 points = 960 pixels" + r);
+                check(scaledMin.getWidth() == std::lround(1.5 * std::min(opening, 640)),
+                      "150 %: the minimum is 640 points = 960 pixels (or the smaller opening size)" + r);
                 scaling->setContentScaleFactor(1.0f);
                 scaling->release();
             }

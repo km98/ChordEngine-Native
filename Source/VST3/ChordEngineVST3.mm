@@ -175,6 +175,8 @@ public:
             return kInvalidArgument;
         ViewRect fitted = *rect;
         checkSizeConstraint(&fitted);
+        if (fitted.getWidth() != getRect().getWidth())
+            sized_ = true; // the user's or the host's saved size: kept from here on
 #ifdef __APPLE__
         if (view_ != nil)
             [view_ setFrame:NSMakeRect(0, 0, fitted.getWidth(), fitted.getHeight())];
@@ -192,11 +194,23 @@ public:
         return plugFrame != nullptr && plugFrame->resizeView(this, &rect) == kResultTrue;
     }
 
-    static void constrain(int requestedWidth, int& width, int& height)
+    void constrain(int requestedWidth, int& width, int& height) const
     {
-        width = std::clamp(requestedWidth, chordengine::ui::editorMinimumWidth, chordengine::ui::editorMaximumWidth);
-        height = static_cast<int>(std::lround(width * static_cast<double>(chordengine::ui::editorDesignHeight)
-                                              / chordengine::ui::editorDesignWidth));
+        chordengine::ui::editorSizeForWidth(requestedWidth, width, height, smallest_);
+    }
+    int smallestWidth() const { return smallest_; }
+
+    // The opening size (points) on the screen of `window` (null: not known
+    // yet), and the minimum that belongs to it.
+    int openingWidth(void* window)
+    {
+#ifdef __APPLE__
+        const int width = chordengine::ui::openingEditorWidth(((__bridge NSView*) window).window);
+#else
+        const int width = chordengine::ui::openingEditorWidth(window, scale_);
+#endif
+        smallest_ = chordengine::ui::editorSmallestWidthFor(width);
+        return width;
     }
 
 #ifdef _WIN32
@@ -224,8 +238,10 @@ public:
     {
         if (std::abs(factor - scale_) < 0.001f)
             return;
-        const double logicalWidth = getRect().getWidth() / scale_;
+        double logicalWidth = getRect().getWidth() / scale_;
         scale_ = factor;
+        if (!sized_) // fewer or more points fit now
+            logicalWidth = openingWidth(editor_ != nullptr ? chordengine::ui::winEditorWindow(editor_) : nullptr);
         int width = 0, height = 0;
         constrain(static_cast<int>(std::lround(logicalWidth)), width, height);
         ViewRect rect(0, 0, static_cast<int32>(std::lround(width * scale_)), static_cast<int32>(std::lround(height * scale_)));
@@ -233,17 +249,41 @@ public:
             chordengine::ui::setWinEditorScale(editor_, scale_);
         if (askHost && plugFrame != nullptr && isAttached())
         {
+            const bool sized = sized_;
             if (plugFrame->resizeView(this, &rect) != kResultTrue)
                 setRect(rect);
+            sized_ = sized; // the same size in points, not a new choice
         }
         else
             setRect(rect);
     }
 #endif
 
+    // The host's window is known now and may be on a smaller screen than the
+    // one the opening size was made for. True when the size changed.
+    bool fitToWindow(void* parent)
+    {
+        if (sized_)
+            return false;
+        const int current = static_cast<int>(std::lround(getRect().getWidth() / scale_));
+        const int before = smallest_;
+        const int opening = openingWidth(parent);
+        if (opening >= current)
+        {
+            smallest_ = before;
+            return false;
+        }
+        int width = 0, height = 0;
+        constrain(opening, width, height);
+        setRect(ViewRect(0, 0, static_cast<int32>(std::lround(width * scale_)), static_cast<int32>(std::lround(height * scale_))));
+        return true;
+    }
+
 private:
     ChordEngineVST3& owner_;
     float scale_ = 1.0f;
+    int smallest_ = chordengine::ui::editorMinimumWidth;
+    bool sized_ = false; // a size other than the opening size was set
 #ifdef __APPLE__
     NSView* view_ = nil;
 #elif defined(_WIN32)
@@ -541,6 +581,10 @@ public:
     {
         return activeView_ != nullptr && activeView_->resizeTo(width, height);
     }
+    int smallestEditorWidth() const override
+    {
+        return activeView_ != nullptr ? activeView_->smallestWidth() : chordengine::ui::editorMinimumWidth;
+    }
     void settingsChanged() override
     {
         // "The project has unsaved changes" for settings that are not
@@ -756,9 +800,9 @@ ChordEngineVST3View::ChordEngineVST3View(ChordEngineVST3& owner) : CPluginView(n
     // window is known: the system DPI as this thread sees it.
     scale_ = chordengine::ui::windowScaleFactor(nullptr);
 #endif
-    ViewRect rect(0, 0, static_cast<int32>(std::lround(chordengine::ui::editorDesignWidth * scale_)),
-                  static_cast<int32>(std::lround(chordengine::ui::editorDesignHeight * scale_)));
-    setRect(rect);
+    int width = 0, height = 0;
+    constrain(openingWidth(nullptr), width, height);
+    setRect(ViewRect(0, 0, static_cast<int32>(std::lround(width * scale_)), static_cast<int32>(std::lround(height * scale_))));
 }
 
 ChordEngineVST3View::~ChordEngineVST3View()
@@ -772,14 +816,15 @@ tresult PLUGIN_API ChordEngineVST3View::attached(void* parent, FIDString type)
     if (parent == nullptr || isPlatformTypeSupported(type) != kResultTrue)
         return kResultFalse;
     owner_.activeView_ = this;
+    bool resizeHost = false;
 #ifdef __APPLE__
     @autoreleasepool
     {
+        resizeHost = fitToWindow(parent);
         view_ = chordengine::ui::createEditorView(owner_, getRect().getWidth(), getRect().getHeight());
         [(__bridge NSView*) parent addSubview:view_];
     }
 #elif defined(_WIN32)
-    bool resizeHost = false;
     if (!hostScale_)
     {
         // The parent's monitor may differ from the system DPI.
@@ -787,6 +832,7 @@ tresult PLUGIN_API ChordEngineVST3View::attached(void* parent, FIDString type)
         resizeHost = std::abs(windowScale - scale_) >= 0.001f;
         applyScale(windowScale, false);
     }
+    resizeHost = fitToWindow(parent) || resizeHost;
     editor_ = chordengine::ui::createWinEditor(owner_, parent, getRect().getWidth(), getRect().getHeight(), scale_);
     if (editor_ == nullptr)
     {
@@ -798,6 +844,7 @@ tresult PLUGIN_API ChordEngineVST3View::attached(void* parent, FIDString type)
         if (!hostScale_)
             applyScale(factor, true);
     });
+#endif
     if (resizeHost)
     {
         // Asked after attached() returns: hosts size their frame from getSize()
@@ -813,7 +860,6 @@ tresult PLUGIN_API ChordEngineVST3View::attached(void* parent, FIDString type)
             release();
         });
     }
-#endif
     return CPluginView::attached(parent, type);
 }
 

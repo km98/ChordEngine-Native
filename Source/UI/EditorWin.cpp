@@ -90,6 +90,19 @@ float windowScaleFactor(void* window)
     return dpi == 0 ? 1.0f : static_cast<float>(dpi) / 96.0f;
 }
 
+int openingEditorWidth(void* window, float scale)
+{
+    HWND onMonitor = window != nullptr ? static_cast<HWND>(window) : GetActiveWindow();
+    if (onMonitor == nullptr)
+        onMonitor = GetForegroundWindow();
+    MONITORINFO info {};
+    info.cbSize = sizeof(info);
+    if (!(scale > 0.0f) || !GetMonitorInfoW(MonitorFromWindow(onMonitor, MONITOR_DEFAULTTOPRIMARY), &info))
+        return editorOpeningWidth(0.0, 0.0);
+    return editorOpeningWidth(static_cast<double>(info.rcWork.right - info.rcWork.left) / scale,
+                              static_cast<double>(info.rcWork.bottom - info.rcWork.top) / scale);
+}
+
 // =====================================================================
 class WinEditor final : public EditorRoot
 {

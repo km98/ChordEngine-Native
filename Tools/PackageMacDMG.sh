@@ -57,6 +57,8 @@ AU_SRC="$BUILD_DIR/Bundles/ChordEngine.component"
 VST3_SRC="$BUILD_DIR/Bundles/ChordEngine.vst3"
 INST_SRC="$BUILD_DIR/Bundles/ChordEngine Instrument.component"
 INST_BIN="Contents/MacOS/ChordEngine Instrument"
+# postinstall: moves other copies of ChordEngine out of the plug-in folders.
+SCRIPTS_SRC="$SCRIPT_DIR/Mac/installer-scripts"
 
 PRODUCT="ChordEngine"
 # The version packaged by default. It must equal the version the bundles were
@@ -129,6 +131,8 @@ echo "version     : $VERSION"
 echo "notarize    : $DO_NOTARIZE ($NOTARY_LABEL)"
 
 [ -d "$AU_SRC" ]  || die "AU bundle not found: $AU_SRC"
+[ "$(ls -A "$SCRIPTS_SRC")" = "postinstall" ] && [ -x "$SCRIPTS_SRC/postinstall" ] && bash -n "$SCRIPTS_SRC/postinstall" \
+    || die "expected exactly one executable postinstall in $SCRIPTS_SRC"
 [ -d "$VST3_SRC" ] || die "VST3 bundle not found: $VST3_SRC"
 [ -d "$INST_SRC" ] || die "Instrument AU bundle not found: $INST_SRC"
 
@@ -288,6 +292,7 @@ echo "  $count bundles marked BundleIsRelocatable=false"
 UNSIGNED_PKG="$TMP/unsigned.pkg"
 pkgbuild --root "$PKGROOT" \
          --component-plist "$COMPONENT_PLIST" \
+         --scripts "$SCRIPTS_SRC" \
          --identifier "$PKG_IDENTIFIER" \
          --version "$VERSION" \
          --install-location "/" \
@@ -329,6 +334,11 @@ PKGINFO_VER="$(printf '%s\n' "$PKGINFO_LINE" | sed -n 's/.* version="\([^"]*\)".
 # A relocatable bundle shows up as <relocate><bundle id=.../></relocate>;
 # a package that relocates nothing carries an empty <relocate/>.
 grep -q '<relocate/>' "$CHECK/PackageInfo" || die "PackageInfo still relocates a bundle"
+cmp -s "$SCRIPTS_SRC/postinstall" "$CHECK/Scripts/postinstall" && [ -x "$CHECK/Scripts/postinstall" ] \
+    && grep -q '<postinstall file="./postinstall"' "$CHECK/PackageInfo" || die "the package does not carry the postinstall script"
+bash "$REPO_ROOT/Tests/InstallerScriptTests.sh" "$CHECK/Scripts/postinstall" "$TMP/script-test" >"$TMP/script-test.log" 2>&1 \
+    || { cat "$TMP/script-test.log" >&2; die "the packaged postinstall failed its test"; }
+echo "  postinstall (older copies are moved to a backup folder) packaged and tested"
 echo "  staging parents archived 40755 / uid 0 / gid wheel; no bundle is relocatable"
 echo "  PackageInfo identifier=$PKGINFO_ID version=$PKGINFO_VER"
 
@@ -386,6 +396,11 @@ The installer places every plugin:
   Audio Unit, MIDI FX     ->  /Library/Audio/Plug-Ins/Components/$PRODUCT.component
   Audio Unit, instrument  ->  /Library/Audio/Plug-Ins/Components/$PRODUCT Instrument.component
   VST3                    ->  /Library/Audio/Plug-Ins/VST3/$PRODUCT.vst3
+
+An older copy in another plug-in folder (for example your own
+~/Library/Audio/Plug-Ins) would make Logic Pro hide ChordEngine. The installer
+moves such copies to Library/Application Support/Music-Prod/Old plug-ins.
+Nothing is deleted.
 
 In Logic Pro, insert "ChordEngine" in a MIDI FX slot to drive any instrument,
 or "ChordEngine Instrument" as the instrument to hear its built-in sounds.

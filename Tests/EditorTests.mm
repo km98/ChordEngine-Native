@@ -51,6 +51,8 @@ public:
     }
     ChordEngineAudioProcessor& processor() override { return *processor_; }
     bool requestEditorSize(int, int) override { return false; }
+    int smallestEditorWidth() const override { return smallest; }
+    int smallest = ui::editorMinimumWidth;
     void settingsChanged() override { ++settingsChanges; }
     int settingsChanges = 0;
     std::unique_ptr<ChordEngineAudioProcessor> processor_;
@@ -332,9 +334,30 @@ int main()
             check(ui::clickEditorControl(editor, "chord-button") && ui::isEditorControlVisible(editor, "piano-display"),
                   "CHORD navigation");
 
-            // Scaling 640 .. 1280, aspect kept.
-            for (const int width : { 640, 800, 1280 })
+            // The opening size (points): the design size where it fits, less on
+            // small screens. Arguments: the screen without menu bar / Dock / taskbar.
+            check(ui::editorOpeningWidth(1920, 1040) == 800, "1920 x 1080 with taskbar opens at 800");
+            check(ui::editorOpeningWidth(1366, 728) == 640, "1366 x 768 with taskbar opens at 640");
+            check(ui::editorOpeningWidth(1440, 805) == 717, "a 13-inch Mac (1440 x 900, menu bar and Dock) opens at 717");
+            check(ui::editorOpeningWidth(1280, 672) == 584, "1920 x 1080 at 150 % opens at 584");
+            check(ui::editorOpeningWidth(600, 2000) == 576, "a narrow screen limits the width");
+            check(ui::editorOpeningWidth(800, 400) == 480, "never under 480");
+            check(ui::editorOpeningWidth(0, 0) == 800 && ui::editorOpeningWidth(std::nan(""), 700) == 800,
+                  "an unknown screen gives the design size");
+            for (int height = 568; height <= 2000; ++height)
             {
+                const int opening = ui::editorOpeningWidth(3000, height);
+                check(opening + ui::editorHostReserveHeight <= height || opening == 480,
+                      "the window fits a screen of " + std::to_string(height));
+            }
+            check(ui::openingEditorWidth(nil) == ui::editorOpeningWidth(NSScreen.mainScreen.visibleFrame.size.width,
+                                                                        NSScreen.mainScreen.visibleFrame.size.height),
+                  "the opening size is the one for this screen");
+
+            // Scaling 480 (small screens only) .. 1280, aspect kept.
+            for (const int width : { 480, 584, 640, 800, 1280 })
+            {
+                host.smallest = std::min(width, ui::editorMinimumWidth);
                 ui::resizeEditorTo(editor, width);
                 const CGRect piano = ui::editorControlBounds(editor, "piano-display");
                 check(std::lround(editor.frame.size.width) == width
@@ -372,6 +395,10 @@ int main()
             check(std::lround(editor.frame.size.width) == 1280, "resize clamps at 1280");
             ui::resizeEditorTo(editor, 100);
             check(std::lround(editor.frame.size.width) == 640, "resize clamps at 640");
+            host.smallest = 584;
+            ui::resizeEditorTo(editor, 100);
+            check(std::lround(editor.frame.size.width) == 584, "and at the opening size where that is smaller");
+            host.smallest = ui::editorMinimumWidth;
 
             // The expiry gate: a used-up trial closes the gate and owns the page.
             ui::resizeEditorTo(editor, 800);

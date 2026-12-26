@@ -6,6 +6,7 @@
 #include <string>
 
 #include "Packs/PackStoreClient.h"
+#include "UI/EditorGeometry.h"
 #include "Updates/UpdateTransport.h"
 
 class ChordEngineAudioProcessor;
@@ -23,25 +24,15 @@ public:
     // (points). Returns false when the host does not support it; the editor
     // then resizes itself and lets the host follow.
     virtual bool requestEditorSize(int width, int height) = 0;
+    // The narrowest width (points) the user can drag the open editor to:
+    // editorMinimumWidth, or less where the editor opened smaller.
+    virtual int smallestEditorWidth() const { return editorMinimumWidth; }
     // The user changed a setting in the editor: the adapter tells the host that
     // the project has something new to save. Never called for a loaded state.
     virtual void settingsChanged() {}
     // A short host hint for wording ("Logic", "FL Studio", "" when unknown).
     virtual std::string hostName() const { return {}; }
 };
-
-// The editor geometry (points). The 800x800 design (0.6.0; 800x650 before
-// the NOTES row and chord boxes) scales between the two bounds with its
-// aspect ratio.
-inline constexpr int editorDesignWidth = 800;
-inline constexpr int editorDesignHeight = 800;
-inline constexpr int editorMinimumWidth = 640;
-inline constexpr int editorMinimumHeight = 640;
-inline constexpr int editorMaximumWidth = 1280;
-inline constexpr int editorMaximumHeight = 1280;
-
-// The editor's preferred size for a given width (keeps the design aspect).
-void editorSizeForWidth(int width, int& outWidth, int& outHeight);
 
 // Optional seams (development tools and tests): where takes, packs and the
 // update cache live, and the network transports. Empty = production.
@@ -63,6 +54,8 @@ namespace chordengine::ui
 // must call detachEditorView() (or detachAllEditorViews() for its host)
 // before the host goes away.
 NSView* createEditorView(EditorHost& host, int width, int height);
+// editorOpeningWidth() for the screen of `window`, or (nil) the screen the user works on.
+int openingEditorWidth(NSWindow* window);
 void detachEditorView(NSView* view);
 void detachAllEditorViews(EditorHost* host);
 } // namespace chordengine::ui

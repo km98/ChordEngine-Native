@@ -38,6 +38,7 @@ chordengine_test(ChordEngineInternalSynthTests SOURCES InternalSynthTests.cpp LI
 if(APPLE)
     add_executable(ChordEngineAUProbe AUProbe.mm)
     target_compile_options(ChordEngineAUProbe PRIVATE -fobjc-arc)
+    target_include_directories(ChordEngineAUProbe PRIVATE ${CMAKE_SOURCE_DIR}/Source)
     target_link_libraries(ChordEngineAUProbe PRIVATE "-framework AudioToolbox" "-framework AudioUnit"
                                                      "-framework CoreMIDI" "-framework Foundation" "-framework AppKit")
 endif()
@@ -52,6 +53,7 @@ if(WIN32)
         DEFINITIONS CHORDENGINE_RESOURCE_DIR="${CMAKE_SOURCE_DIR}/Resources" ${CHORDENGINE_VERSION_DEFINITIONS})
     add_executable(ChordEngineVST3EditorSmoke VST3EditorSmokeWin.cpp)
     target_link_libraries(ChordEngineVST3EditorSmoke PRIVATE ChordEngineVST3SDK user32 ole32)
+    target_include_directories(ChordEngineVST3EditorSmoke PRIVATE ${CMAKE_SOURCE_DIR}/Source)
     add_dependencies(ChordEngineVST3EditorSmoke ChordEngineVST3)
     add_test(NAME ChordEngineVST3EditorSmoke COMMAND ChordEngineVST3EditorSmoke $<TARGET_FILE:ChordEngineVST3>)
     set_tests_properties(ChordEngineVST3EditorSmoke PROPERTIES SKIP_RETURN_CODE 77)
@@ -157,7 +159,7 @@ if(APPLE)
             ${S}/pluginterfaces/base/ustring.cpp ${S}/base/source/fobject.cpp ${S}/base/source/baseiids.cpp
             ${S}/base/source/fdebug.cpp ${S}/base/source/updatehandler.cpp ${S}/base/source/fstring.cpp
             ${S}/base/thread/source/flock.cpp)
-        target_include_directories(ChordEngineVST3HostTest PRIVATE ${S})
+        target_include_directories(ChordEngineVST3HostTest PRIVATE ${S} ${CMAKE_SOURCE_DIR}/Source)
         target_compile_definitions(ChordEngineVST3HostTest PRIVATE RELEASE=1 ${CHORDENGINE_VERSION_DEFINITIONS})
         target_compile_options(ChordEngineVST3HostTest PRIVATE -fobjc-arc -w)
         target_link_libraries(ChordEngineVST3HostTest PRIVATE "-framework Foundation" "-framework CoreFoundation"
@@ -186,4 +188,7 @@ if(APPLE)
              COMMAND ${CMAKE_SOURCE_DIR}/Tools/CheckBundles.sh ${CHORDENGINE_VERSION}
                      $<TARGET_BUNDLE_DIR:ChordEngineAU> $<TARGET_BUNDLE_DIR:ChordEngineInstrumentAU>
                      $<TARGET_BUNDLE_DIR:ChordEngineVST3>)
+    add_test(NAME ChordEngineInstallerScript
+             COMMAND ${CHORDENGINE_TEST_DIR}/InstallerScriptTests.sh
+                     ${CMAKE_SOURCE_DIR}/Tools/Mac/installer-scripts/postinstall ${CMAKE_BINARY_DIR}/InstallerScriptTest)
 endif()
