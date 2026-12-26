@@ -29,6 +29,9 @@ std::string narrow(const std::wstring& text);
 // Process-wide factories (created on first use; null when unavailable).
 ID2D1Factory* d2dFactory();
 IDWriteFactory* dwriteFactory();
+// Gives them back, with the faces and text layouts kept: the last editor calls
+// it once its own drawing objects are gone. Made again when next needed.
+void releaseShared();
 
 // The DirectWrite font size (DIPs) that gives `font` its ascent + descent.
 float fontEmSize(const Font& font);

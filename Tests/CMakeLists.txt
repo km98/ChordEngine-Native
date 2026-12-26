@@ -55,6 +55,11 @@ if(WIN32)
     add_dependencies(ChordEngineVST3EditorSmoke ChordEngineVST3)
     add_test(NAME ChordEngineVST3EditorSmoke COMMAND ChordEngineVST3EditorSmoke $<TARGET_FILE:ChordEngineVST3>)
     set_tests_properties(ChordEngineVST3EditorSmoke PROPERTIES SKIP_RETURN_CODE 77)
+    add_executable(ChordEngineEditorUnloadTest EditorUnloadTestWin.cpp)
+    target_link_libraries(ChordEngineEditorUnloadTest PRIVATE ChordEngineVST3SDK user32 gdi32 ole32)
+    add_dependencies(ChordEngineEditorUnloadTest ChordEngineVST3)
+    add_test(NAME ChordEngineEditorUnloadTest COMMAND ChordEngineEditorUnloadTest $<TARGET_FILE:ChordEngineVST3>)
+    set_tests_properties(ChordEngineEditorUnloadTest PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 
 # The editor's tests and snapshot tool (Source/UI) live in their own file.

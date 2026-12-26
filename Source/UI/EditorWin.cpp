@@ -435,6 +435,9 @@ WinEditor::~WinEditor()
     // never finds a class pointing into its old image.
     if (editors.empty() && classRegistered && UnregisterClassW(windowClassName(), st::thisModule()))
         classRegistered = false;
+    // So do the graphics objects all editors share, while the host still runs.
+    if (editors.empty())
+        st::releaseShared();
 }
 
 void WinEditor::detach()
