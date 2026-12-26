@@ -216,6 +216,33 @@ void click(HWND window, int x, int y)
     SendMessageW(window, WM_LBUTTONUP, 0, at);
 }
 
+// Opens the menu at a point of the editor and returns its entries as Windows
+// has them ("&&" shows as "&"); the menu closes without a choice.
+std::vector<std::wstring> menuShownAt(HWND window, int x, int y)
+{
+    static std::vector<std::wstring> entries;
+    entries.clear();
+    const auto read = [](HWND, UINT, UINT_PTR, DWORD)
+    {
+        HWND shown = FindWindowW(L"#32768", nullptr);
+        DWORD process = 0;
+        if (shown == nullptr || (GetWindowThreadProcessId(shown, &process), process != GetCurrentProcessId()))
+            return;
+        HMENU menu = reinterpret_cast<HMENU>(SendMessageW(shown, 0x01E1 /* MN_GETHMENU */, 0, 0));
+        for (int index = 0; index < GetMenuItemCount(menu); ++index)
+        {
+            wchar_t text[256] {};
+            GetMenuStringW(menu, static_cast<UINT>(index), text, 256, MF_BYPOSITION);
+            entries.emplace_back(text);
+        }
+        EndMenu();
+    };
+    const UINT_PTR timer = SetTimer(nullptr, 0, 150, read);
+    click(window, x, y);
+    KillTimer(nullptr, timer);
+    return entries;
+}
+
 SIZE clientSize(HWND window)
 {
     RECT rect {};
@@ -350,6 +377,15 @@ int main(int argc, char** argv)
                 const auto dir = captureDirectory();
                 const int colours = captureWindow(child, dir + L"ChordEngine-Windows-hosted-chord.png");
                 check(colours > 4, "the hosted window shows the editor (" + std::to_string(colours) + " colours sampled)");
+                const auto presets = menuShownAt(child, 172, 268);
+                bool rAndB = false, single = false;
+                for (const auto& entry : presets)
+                {
+                    rAndB = rAndB || entry == L"R&&B";
+                    single = single || entry == L"R&B";
+                }
+                check(rAndB && !single, "the preset menu shows R&B with its ampersand (" + std::to_string(presets.size())
+                                            + " entries)");
                 click(child, 734, 36); // INFO
                 pump(100);
                 HWND key = FindWindowExW(child, nullptr, L"EDIT", nullptr);

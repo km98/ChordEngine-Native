@@ -49,6 +49,16 @@ const wchar_t* windowClassName()
     return name.c_str();
 }
 
+// A menu's text: Windows takes "&" as "underline the next letter" ("R&B" would
+// read "RB"), so it is doubled.
+std::wstring menuText(const std::string& text)
+{
+    std::wstring out;
+    for (const wchar_t c : st::widen(text))
+        out.append(c == L'&' ? 2 : 1, c);
+    return out;
+}
+
 bool classRegistered = false;
 
 std::vector<WinEditor*>& openEditors()
@@ -833,10 +843,10 @@ int WinEditor::showMenu(Widget& widget, const std::vector<MenuEntry>& entries, P
         if (entry.kind == MenuEntry::Kind::separator)
             AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         else if (entry.kind == MenuEntry::Kind::heading)
-            AppendMenuW(menu, MF_STRING | MF_DISABLED | MF_GRAYED, 0, st::widen(entry.text).c_str());
+            AppendMenuW(menu, MF_STRING | MF_DISABLED | MF_GRAYED, 0, menuText(entry.text).c_str());
         else
             AppendMenuW(menu, MF_STRING | (entry.checked ? MF_CHECKED : 0u), static_cast<UINT_PTR>(entry.itemId),
-                        st::widen(entry.text).c_str());
+                        menuText(entry.text).c_str());
     }
     // The menu owns the mouse from here; the press that opened it is over.
     cancelCapture();
