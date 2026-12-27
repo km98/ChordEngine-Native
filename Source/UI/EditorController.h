@@ -155,6 +155,9 @@ private:
     void layout();
 
     ChordEngineAudioProcessor& processor() const;
+    // Runs a change the user made; the host hears of it (settingsChanged)
+    // when the saved state is different afterwards.
+    void changeSetting(const std::function<void()>& change);
     void updateStateDisplay();
     void updateVelocityEnabled();
     void updateChordReadout();
@@ -261,7 +264,10 @@ private:
     std::function<bool(const std::string&)> openUrl_;
     chordengine::core::CoreConfiguration displayedConfiguration_ {};
     Page page_ = Page::chord;
+    // The trial is used up. The ACCESS EXPIRED screen then covers CHORD and
+    // PACKS; INFO stays open, because the licence key is entered there.
     bool gateVisible_ = false;
+    bool gateShowing() const noexcept { return gateVisible_ && page_ != Page::info; }
 
     std::vector<PresetEntry> presetEntries_;
     std::string presetMenuKey_;

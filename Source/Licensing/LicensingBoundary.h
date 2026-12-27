@@ -7,6 +7,7 @@
 #include <filesystem>
 
 #include <functional>
+#include <string>
 
 namespace chordengine::licensing
 {
@@ -51,9 +52,10 @@ public:
 
     // Re-verify the entitlement now (playback prepared, editor opened).
     void refreshNow();
-    // Reloads the auth file when another instance changed it (a sign-in in
-    // another window), unless a link is in progress here. Returns true when
-    // it reloaded.
+    // Reads the auth file when another instance changed it, unless a link is
+    // in progress here: the used trial time is merged, and a sign-in, sign-out
+    // or newer server answer is taken over. Returns true when the account
+    // changed.
     bool reloadIfChangedOnDisk(std::int64_t nowMs);
     // Writes the remaining trial budget now (shutdown).
     void flushTrial();
@@ -91,9 +93,20 @@ public:
 
 private:
     void publishGate();
-    void saveAuthFile();
+    // What a save may write. The file is shared by every instance on this
+    // computer, so an instance writes the account only when it changed it.
+    enum class Save
+    {
+        trial,   // the trial budget only; the account in the file stays
+        answer,  // a server answer about the account in the file, unless
+                 // another instance has changed that account since
+        account, // the user signed in or out here
+    };
+    void saveAuthFile(Save what);
     void loadAuthFile();
+    void readTrial(const platform::Json& stored);
     std::int64_t nowMs() const noexcept;
+    std::int64_t settledTime(std::int64_t fileTime) const noexcept;
     std::string deviceLabel() const;
 
     LicensingModel model_;
@@ -105,10 +118,12 @@ private:
     int publishedGate_ = -1; // -1 = nothing published to this sink yet
     std::string pendingUrl_;
     // Trial persistence: saved every few seconds while the clock runs, and
-    // the file time last written or read here (another instance's write is
-    // newer).
+    // the file time last read or written here (0 = read it at the next check).
     int trialSaveCounter_ = 0;
     std::int64_t authFileTimeMs_ = 0;
+    // The account part of the file as this instance last read or wrote it.
+    std::string knownAccount_;
+    std::string knownToken_;
     static constexpr int trialSaveTicks = 50; // 5 s
 
     // Async auth replies come back on the message thread after this object

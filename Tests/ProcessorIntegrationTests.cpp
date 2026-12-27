@@ -6,7 +6,9 @@
 // they are NOT host-parity tests and do not observe any DAW behavior.
 
 #include "MidiTestSupport.h"
+#include "ProcessorTestSupport.h"
 #include "Core/ChordEngineCore.h"
+#include "MIDI/MidiInputQueue.h"
 #include "MIDI/MidiNoteTracker.h"
 #include "Platform/Text.h"
 
@@ -14,9 +16,12 @@
 #include <map>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdlib>
+#include <functional>
 #include <iostream>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace
@@ -1233,7 +1238,319 @@ int main()
         casePassed();
     }
 
-    constexpr int expectedCaseCount = 23;
+    // 24. A key played again under the sustain pedal restarts its chord, and
+    // lifting the pedal keeps a chord whose key is still held (0.6.2).
+    {
+        using namespace chordengine::test;
+        ChordEngineAudioProcessor processor;
+        processor.prepareToPlay(48000.0, 64);
+        AudioBuffer localAudio(2, 64);
+        const auto run = [&](std::initializer_list<MidiEvent> input)
+        {
+            auto midi = events(input);
+            processor.processBlock(localAudio.block(), midi);
+            std::pair<int, int> counts; // note-ons, note-offs
+            for (const auto& event : midi)
+            {
+                counts.first += event.isNoteOn();
+                counts.second += event.isNoteOff();
+            }
+            return counts;
+        };
+        run({ controller(1, 64, 127) });
+        require(run({ noteOn(1, 60, 90) }) == std::pair(4, 0), "pedal repeat: the first press plays the chord");
+        run({ noteOff(1, 60) });
+        require(run({ noteOn(1, 60, 90) }) == std::pair(4, 4), "pedal repeat: the second press restarts the chord");
+        require(processor.isTriggerNoteDown(1, 60) && !processor.triggerNoteSustained(1, 60)
+                    && !processor.trackedNoteSustained(1, 60),
+                "pedal repeat: the key holds its chord again");
+        require(run({ controller(1, 64, 0) }) == std::pair(0, 0) && processor.activeOutputNoteCount() == 4,
+                "pedal repeat: lifting the pedal keeps the held key's chord");
+        require(run({ noteOff(1, 60) }) == std::pair(0, 4) && processor.activeOutputNoteCount() == 0
+                    && processor.activeTriggerCount() == 0,
+                "pedal repeat: the key release ends it");
+        casePassed();
+    }
+
+    // 25. Bypass with a chord held (0.6.2): the chord ends, the internal sound
+    // fades out, and nothing hangs or plays by itself after bypass.
+    {
+        using namespace chordengine::test;
+        ChordEngineAudioProcessor processor(true);
+        processor.setInternalAudioEnabled(true);
+        processor.prepareToPlay(48000.0, 512);
+        AudioBuffer localAudio(2, 512);
+        std::map<int, int> sounding;
+        float lastSample = 0.0f, largestStep = 0.0f;
+        const auto run = [&](bool bypassed, std::initializer_list<MidiEvent> input, int blocks = 1)
+        {
+            for (int block = 0; block < blocks; ++block)
+            {
+                auto midi = block == 0 ? events(input) : events({});
+                if (bypassed)
+                    processor.processBlockBypassed(localAudio.block(), midi);
+                else
+                    processor.processBlock(localAudio.block(), midi);
+                for (const auto& event : midi)
+                    if (event.isNoteOn() || event.isNoteOff())
+                        sounding[event.noteNumber()] = event.isNoteOn();
+                for (int index = 0; index < 512; ++index)
+                {
+                    largestStep = std::max(largestStep, std::abs(localAudio.getSample(0, index) - lastSample));
+                    lastSample = localAudio.getSample(0, index);
+                }
+            }
+            int count = 0;
+            for (const auto& note : sounding)
+                count += note.second;
+            return count;
+        };
+        require(run(false, { controller(1, 64, 127), noteOn(1, 60, 100) }, 40) == 4, "bypass: the chord sounds");
+        require(localAudio.getMagnitude(0, 0, 512) > 0.01f, "bypass: the internal sound plays");
+        const float normalStep = largestStep;
+        require(run(true, {}) == 0, "bypass: switching it on ends every chord note");
+        require(processor.activeOutputNoteCount() == 0 && processor.activeTriggerCount() == 0,
+                "bypass: no key and no note is held any more");
+        require(largestStep <= normalStep * 1.5f, "bypass: the internal sound fades out without a jump");
+        processor.pushUiNoteOn(1, 60, 100);
+        run(true, { noteOff(1, 60) }, 400);
+        require(localAudio.getMagnitude(0, 0, 512) == 0.0f, "bypass: then the output is silent");
+        require(run(true, { noteOn(1, 72, 100) }) == 1 && sounding[72] == 1, "bypass: notes pass through unchanged");
+        require(run(false, {}, 40) == 0, "bypass off: a note that passed through ends, nothing else starts");
+        require(localAudio.getMagnitude(0, 0, 512) == 0.0f, "bypass off: the internal sound stays silent");
+        run(false, { noteOff(1, 72) });
+        require(run(false, { noteOn(1, 60, 100) }) == 4 && run(false, { noteOff(1, 60) }) == 0,
+                "bypass off: chords play and end again, and the old pedal is forgotten");
+        casePassed();
+    }
+
+    // 26. A take that reaches the recorder's length limit is kept (0.6.2): the
+    // chords until then, every note with its release, and the reason shown.
+    {
+        using namespace chordengine::test;
+        ChordEngineAudioProcessor processor;
+        processor.prepareToPlay(48000.0, 64);
+        AudioBuffer localAudio(2, 64);
+        const auto run = [&](std::initializer_list<MidiEvent> input)
+        {
+            auto midi = events(input);
+            processor.processBlock(localAudio.block(), midi);
+        };
+        require(processor.armRecorder(), "take limit: arms");
+        for (int chord = 0; chord < 600; ++chord)
+        {
+            run({ noteOn(1, 60, 90) });
+            run({ noteOff(1, 60) });
+        }
+        require(!processor.isRecorderOverflowed() && processor.stopRecorder()
+                    && processor.recorderTakeNoteCount(0) == 2400 && processor.recorderTakeCount() == 1,
+                "take limit: 600 four-note chords fit (512 was the old limit)");
+        require(processor.armRecorder(), "take limit: arms again");
+        run({ noteOn(1, 48, 90) }); // held through the whole take
+        const int heldNotes = processor.recorderRecordedEventCount();
+        int chords = 0;
+        for (; chords < 10000 && !processor.isRecorderOverflowed(); ++chords)
+        {
+            run({ noteOn(1, 60, 90) });
+            run({ noteOff(1, 60) });
+        }
+        require(processor.isRecorderOverflowed() && processor.isRecorderRecording(), "take limit: is reached and said");
+        run({ noteOff(1, 48) });
+        run({ noteOn(1, 60, 90) }); // no longer recorded
+        require(processor.stopRecorder(), "take limit: the take is stored");
+        require(processor.recorderTakeCount() == 2 && processor.isRecorderOverflowed(),
+                "take limit: the message stays after the take is stored");
+        const int notes = processor.recorderTakeNoteCount(0);
+        require(notes > 8000 && processor.recorderTakeNoteCount(1) == 2400,
+                "take limit: the take holds the notes until the limit: " + str(notes));
+        const auto file = chordengine::platform::temporaryDirectory() / "ChordEngine-Integration-Take-Limit.mid";
+        std::filesystem::remove(file);
+        chordengine::test::SmfFile exported;
+        require(processor.exportRecorderTake(0, file) && exported.readFrom(file) && exported.getTrack(0) != nullptr,
+                "take limit: the take exports");
+        std::filesystem::remove(file);
+        std::map<int, int> open;
+        int ons = 0;
+        const auto* track = exported.getTrack(0);
+        for (int index = 0; index < track->getNumEvents(); ++index)
+        {
+            const auto& message = track->getEventPointer(index)->message;
+            if (message.isNoteOn())
+            {
+                ++open[message.getNoteNumber()];
+                ++ons;
+            }
+            else if (message.isNoteOff())
+                --open[message.getNoteNumber()];
+        }
+        for (const auto& note : open)
+            require(note.second == 0, "take limit: every note in the file is released");
+        require(ons == notes && (ons - heldNotes) % 4 == 0, "take limit: the file ends on a whole chord (" + str(ons) + " of " + str(notes) + " notes)");
+        require(processor.armRecorder() && !processor.isRecorderOverflowed(), "take limit: the next arm clears the message");
+        casePassed();
+    }
+
+    // 27. The internal sound's starting state is the constructor's choice (the
+    // Instrument starts with it on), and a saved state always wins (0.6.2).
+    {
+        ChordEngineAudioProcessor instrument(true, true), vst3(true);
+        require(instrument.internalAudioEnabled() && !vst3.internalAudioEnabled(),
+                "internal audio: on for the Instrument, off elsewhere");
+        const auto off = vst3.getStateInformation();
+        instrument.setStateInformation(off.data(), off.size());
+        require(!instrument.internalAudioEnabled(), "internal audio: a project saved with it off stays off");
+        casePassed();
+    }
+
+    // 28. The host stops or restarts processing with a chord held, and the key
+    // release never arrives (0.6.2): the next block sends the note-offs, once.
+    {
+        using namespace chordengine::test;
+        const std::vector<std::pair<const char*, std::function<void(ChordEngineAudioProcessor&)>>> stops {
+            { "release and prepare", [](auto& p) { p.releaseResources(); p.prepareToPlay(48000.0, 512); } },
+            { "prepare only", [](auto& p) { p.prepareToPlay(44100.0, 512); } },
+            { "off and on", [](auto& p) { p.endNotesAtNextBlock(); } },
+            { "off, prepare and on", [](auto& p) { p.endNotesAtNextBlock(); p.prepareToPlay(48000.0, 512); } },
+        };
+        for (const auto& [name, stop] : stops)
+            for (const bool bypassed : { false, true })
+            {
+                const std::string what = std::string("host stop, ") + name + (bypassed ? ", then bypassed: " : ": ");
+                ChordEngineAudioProcessor processor(true, true);
+                processor.prepareToPlay(48000.0, 512);
+                AudioBuffer localAudio(2, 512);
+                std::map<int, int> sounding;
+                int releases = 0;
+                const auto run = [&](std::initializer_list<MidiEvent> input, bool bypass = false)
+                {
+                    auto midi = events(input);
+                    bypass ? processor.processBlockBypassed(localAudio.block(), midi)
+                           : processor.processBlock(localAudio.block(), midi);
+                    int count = 0;
+                    for (const auto& event : midi)
+                    {
+                        if (event.isNoteOn() || event.isNoteOff())
+                            sounding[event.noteNumber()] = event.isNoteOn();
+                        releases += event.isNoteOff();
+                    }
+                    for (const auto& note : sounding)
+                        count += note.second;
+                    return count;
+                };
+                require(run({ controller(1, 64, 127), noteOn(1, 60, 100), noteOn(1, 62, 100) }) > 4,
+                        what + "two chords sound");
+                stop(processor);
+                require(run({}, bypassed) == 0, what + "every note is released");
+                require(localAudio.getMagnitude(0, 0, 512) == 0.0f, what + "the internal sound is silent");
+                const int once = releases;
+                run({}, bypassed);
+                require(releases == once, what + "each note-off is sent once");
+                run({}); // bypass off again
+                require(run({ noteOn(1, 60, 100) }) == 4 && run({ noteOff(1, 60) }) == 0,
+                        what + "then chords play and end as before");
+            }
+        casePassed();
+    }
+
+    // 29. The on-screen piano while the host does not process (0.6.2): however
+    // often it is clicked, no chord hangs when processing starts again.
+    {
+        using namespace chordengine::test;
+        for (const int clicks : { 1, 31, 32, 33, 200 })
+            for (const bool keyHeld : { false, true })
+            {
+                ChordEngineAudioProcessor processor;
+                processor.prepareToPlay(48000.0, 64);
+                AudioBuffer localAudio(2, 64);
+                std::map<int, int> sounding;
+                const auto run = [&]
+                {
+                    auto midi = events({});
+                    processor.processBlock(localAudio.block(), midi);
+                    for (const auto& event : midi)
+                        sounding[event.noteNumber()] = event.isNoteOn();
+                    int count = 0;
+                    for (const auto& note : sounding)
+                        count += note.second;
+                    return count;
+                };
+                if (keyHeld)
+                    processor.pushUiNoteOn(1, 48, 100);
+                for (int click = 0; click < clicks; ++click)
+                {
+                    processor.pushUiNoteOn(1, 60 + click % 5, 100);
+                    processor.pushUiNoteOff(1, 60 + click % 5);
+                }
+                if (keyHeld)
+                    processor.pushUiNoteOff(1, 48);
+                const std::string what = "piano queue, " + str(clicks) + (keyHeld ? " clicks and a held key: " : " clicks: ");
+                require(run() == 0 && processor.activeTriggerCount() == 0, what + "nothing hangs");
+                processor.pushUiNoteOn(1, 60, 100);
+                require(run() == 4, what + "the next click plays");
+                processor.pushUiNoteOff(1, 60);
+                require(run() == 0, what + "and ends");
+            }
+        casePassed();
+    }
+
+    // 30. The Audio Unit's MIDI queue (0.6.2): no event is lost when the host
+    // sends from other threads than the rendering one, and a reset keeps what
+    // would end a chord.
+    {
+        using namespace chordengine::test;
+        chordengine::midi::MidiInputQueue<1024> queue;
+        std::vector<MidiEvent> taken;
+        const auto take = [&taken](const MidiEvent& event) { taken.push_back(event); };
+        queue.push(noteOn(1, 60, 100));
+        queue.push(noteOff(1, 62));
+        queue.push(controller(1, 64, 127));
+        queue.push(controller(1, 64, 0));
+        queue.push(controller(1, 1, 5));
+        queue.push(controller(1, 123, 0));
+        queue.keepOnlyReleases();
+        queue.push(noteOn(1, 64, 100));
+        queue.drain(take);
+        require(taken.size() == 4 && taken[0].isNoteOff() && taken[1].isSustainPedal() && taken[1].controllerValue() == 0
+                    && taken[2].isAllNotesOff() && taken[3].isNoteOn() && taken[3].noteNumber() == 64,
+                "midi queue: a reset keeps the releases and what comes after it");
+        for (int index = 0; index < 1024; ++index)
+            require(queue.push(noteOff(1, index % 128)), "midi queue: takes 1024 events");
+        require(!queue.push(noteOff(1, 1)), "midi queue: then it is full");
+        queue.clear();
+        taken.clear();
+        queue.drain(take);
+        require(taken.empty() && queue.push(noteOn(1, 60, 1)), "midi queue: clear empties it");
+        queue.clear();
+
+        static constexpr int perThread = 100000;
+        std::array<int, 2> next {}; // the next value expected from each sender
+        std::vector<std::thread> senders;
+        std::atomic<int> sending { 2 };
+        for (int channel = 1; channel <= 2; ++channel)
+            senders.emplace_back([&queue, &sending, channel]
+            {
+                for (int index = 0; index < perThread; ++index)
+                    while (!queue.push(noteOn(channel, index % 128, 1 + (index / 128) % 127)))
+                        std::this_thread::yield();
+                --sending;
+            });
+        bool ordered = true;
+        const auto count = [&](const MidiEvent& event)
+        {
+            const int index = next[static_cast<std::size_t>(event.channel() - 1)]++;
+            ordered = ordered && event.noteNumber() == index % 128 && event.velocity() == 1 + (index / 128) % 127;
+        };
+        while (sending.load() > 0)
+            queue.drain(count);
+        for (auto& sender : senders)
+            sender.join();
+        queue.drain(count);
+        require(ordered && next[0] == perThread && next[1] == perThread,
+                "midi queue: every event of both threads arrives, in order: " + str(next[0]) + " + " + str(next[1]));
+        casePassed();
+    }
+
+    constexpr int expectedCaseCount = 30;
     require(casesPassed == expectedCaseCount,
             "every integration case must run: expected "
                 + str(expectedCaseCount) + ", executed "

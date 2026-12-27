@@ -28,6 +28,64 @@ bool isNumber(const platform::Json& value)
 {
     return value.isNumber();
 }
+
+std::optional<platform::Json> readObject(const std::filesystem::path& file)
+{
+    const auto stored = platform::readFile(file, 1u << 20);
+    if (!stored.has_value())
+        return std::nullopt;
+    auto document = platform::Json::parse(*stored);
+    if (!document.has_value() || !document->isObject())
+        return std::nullopt;
+    return document;
+}
+
+// The same, not while another process is replacing the file.
+std::optional<platform::Json> readShared(const std::filesystem::path& file)
+{
+    if (file.empty())
+        return std::nullopt;
+    const platform::FileLock lock(file);
+    return readObject(file);
+}
+
+// Everything in the file that belongs to the account, as one comparable text.
+std::string accountPart(const platform::Json& stored)
+{
+    std::string text;
+    for (const char* field : { "token", "display_name", "subscribed", "plugin_entitled", "subscription_entitles",
+                               "license_entitles", "license_account_active", "license_device_active",
+                               "license_status", "devices_used", "device_limit", "verified_at" })
+        text += stored[field].dump() + '\n';
+    return text;
+}
+
+CachedEntitlement storedEntitlement(const platform::Json& parsed)
+{
+    CachedEntitlement cached;
+    cached.entitled = flagAt(parsed, "plugin_entitled", false);
+    cached.subscribed = flagAt(parsed, "subscribed", false);
+    cached.subscriptionEntitles = flagAt(parsed, "subscription_entitles", false);
+    cached.licenseEntitles = flagAt(parsed, "license_entitles", false);
+    cached.licenseAccountActive = flagAt(parsed, "license_account_active", false);
+    cached.licenseDeviceActive = flagAt(parsed, "license_device_active", false);
+    cached.licenseStatus = varText(parsed["license_status"]);
+    if (cached.licenseStatus.empty())
+        cached.licenseStatus = licenseStatusNone;
+    cached.devicesUsed = intAt(parsed, "devices_used", 0);
+    cached.deviceLimit = intAt(parsed, "device_limit", deviceActivationLimit);
+
+    // A cache that claims access but names no route is not trusted, and
+    // `licensed` is re-derived by applyCachedEntitlement from the route's own
+    // window - never from the stored flag alone.
+    if (offlineGraceDays(cached) <= 0.0)
+    {
+        cached.entitled = false;
+        cached.licenseEntitles = false;
+        cached.subscriptionEntitles = false;
+    }
+    return cached;
+}
 } // namespace
 
 LicensingBoundary::LicensingBoundary(AuthService& auth, UpdateService& update,
@@ -67,9 +125,11 @@ LicensingBoundary::LicensingBoundary(AuthService& auth, UpdateService& update,
         const auto weakThis = lifetime_.weak();
         auto* const owner = this;
         auth_.entitlements(token,
-                           [weakThis, owner](HttpReply reply)
+                           [weakThis, owner, token](HttpReply reply)
                            {
-                               if (platform::LifetimeToken::alive(weakThis))
+                               // An answer about an account that was signed
+                               // out (or replaced) meanwhile is dropped.
+                               if (platform::LifetimeToken::alive(weakThis) && owner->model_.token() == token)
                                    owner->deliverEntitlementsReply(reply);
                            });
     };
@@ -117,6 +177,13 @@ LicensingBoundary::~LicensingBoundary()
     model_.requestLicenseActivation = nullptr;
     model_.requestUpdateCheck = nullptr;
     gateSink_ = nullptr;
+}
+
+std::int64_t LicensingBoundary::settledTime(std::int64_t fileTime) const noexcept
+{
+    // File times are coarse (a millisecond, two seconds on some disks): a
+    // second write can carry the same time, so a fresh file is read again.
+    return nowMs() - fileTime > 2000 ? fileTime : 0;
 }
 
 std::int64_t LicensingBoundary::nowMs() const noexcept
@@ -177,13 +244,14 @@ void LicensingBoundary::tick(double deltaMs)
 
     publishGate();
 
-    bool save = model_.consumePersistenceDirty() || expiredNow;
+    const bool answer = model_.consumePersistenceDirty();
+    bool save = answer || expiredNow;
     if (trialWasRunning && ++trialSaveCounter_ >= trialSaveTicks)
         save = true;
     if (save)
     {
         trialSaveCounter_ = 0;
-        saveAuthFile();
+        saveAuthFile(answer ? Save::answer : Save::trial);
     }
 
     if (pendingUrl_.empty() && !model_.snapshot().verificationUrl.empty())
@@ -198,32 +266,53 @@ void LicensingBoundary::refreshNow()
 void LicensingBoundary::flushTrial()
 {
     if (model_.snapshot().trialStarted || model_.snapshot().trialExpired)
-        saveAuthFile();
+        saveAuthFile(Save::trial);
 }
 
 bool LicensingBoundary::reloadIfChangedOnDisk(std::int64_t now)
 {
-    if (authFile_.empty() || platform::fileModificationTimeMs(authFile_) == 0)
+    // Read before the content, so a write in between is seen next time.
+    const auto fileTime = authFile_.empty() ? 0 : platform::fileModificationTimeMs(authFile_);
+    if (fileTime == 0 || fileTime == authFileTimeMs_)
         return false;
     const auto& snapshot = model_.snapshot();
     if (snapshot.polling || snapshot.activationPending || snapshot.phase == Phase::linking)
         return false;
-    if (platform::fileModificationTimeMs(authFile_) <= authFileTimeMs_)
+    // Unreadable for a moment: try again later, never sign out because of it.
+    const auto stored = readShared(authFile_);
+    if (!stored.has_value())
         return false;
+    authFileTimeMs_ = settledTime(fileTime);
 
-    // Keep this session's trial progress: loading merges the stored budget
-    // with it (the smaller remaining budget wins).
+    // Keep this session's trial progress: the smaller remaining budget wins.
     const auto remaining = snapshot.trialMs;
     const auto expired = snapshot.trialExpired;
-    const auto started = snapshot.trialStarted;
-    loadAuthFile();
+    readTrial(*stored);
     if (expired || remaining < model_.snapshot().trialMs)
         model_.restoreTrial(remaining, expired);
-    if (started)
-        model_.notePlaybackStarted();
-    model_.applyCachedEntitlement(now);
+
+    const auto account = accountPart(*stored);
+    const bool accountChanged = account != knownAccount_;
+    if (accountChanged)
+    {
+        const auto token = varText((*stored)["token"]);
+        const auto user = varText((*stored)["display_name"]);
+        const auto verifiedAt = static_cast<std::int64_t>(varNumber((*stored)["verified_at"]));
+        // Another account (or none) is verified by this instance itself; the
+        // same one was just verified by the instance that wrote it.
+        if (token == model_.token())
+            model_.adoptVerifiedAnswer(user, storedEntitlement(*stored), verifiedAt);
+        else
+            model_.loadToken(token, user, storedEntitlement(*stored), verifiedAt);
+        if (const auto id = varText((*stored)["device_id"]); isDeviceIdFormat(id))
+            deviceId_ = normalizeDeviceId(id);
+        // Never earlier than the answer just read (another process wrote it).
+        model_.applyCachedEntitlement(std::max(now, nowMs()));
+        knownAccount_ = account;
+        knownToken_ = token;
+    }
     publishGate();
-    return true;
+    return accountChanged;
 }
 
 void LicensingBoundary::signInButtonClicked()
@@ -232,14 +321,15 @@ void LicensingBoundary::signInButtonClicked()
     pendingUrl_ = model_.snapshot().verificationUrl;
     publishGate();
     if (model_.consumePersistenceDirty())
-        saveAuthFile();
+        saveAuthFile(Save::account);
 }
 
 void LicensingBoundary::signOutButtonClicked()
 {
     model_.signOut();
     publishGate();
-    saveAuthFile();
+    (void) model_.consumePersistenceDirty();
+    saveAuthFile(Save::account);
 }
 
 void LicensingBoundary::cancelPendingLink()
@@ -258,7 +348,7 @@ void LicensingBoundary::activateLicenseKey(const std::string& licenseKey)
     model_.activateLicense(licenseKey);
     publishGate();
     if (model_.consumePersistenceDirty())
-        saveAuthFile();
+        saveAuthFile(Save::answer);
 }
 
 void LicensingBoundary::deliverAuthStartReply(const HttpReply& reply)
@@ -282,7 +372,10 @@ void LicensingBoundary::deliverAuthPollReply(const HttpReply& reply)
 
     model_.onAuthPollReply(reply.status, reply.body);
     if (!wasSignedIn && isSignedIn(model_.snapshot()))
-        saveAuthFile();
+    {
+        (void) model_.consumePersistenceDirty();
+        saveAuthFile(Save::account);
+    }
     publishGate();
 }
 
@@ -297,7 +390,7 @@ void LicensingBoundary::deliverEntitlementsReply(const HttpReply& reply)
 
     model_.onEntitlementsReply(reply.status, reply.body, nowMs());
     if (model_.consumePersistenceDirty())
-        saveAuthFile();
+        saveAuthFile(Save::answer);
     publishGate();
 }
 
@@ -312,7 +405,7 @@ void LicensingBoundary::deliverActivateLicenseReply(const HttpReply& reply)
 
     model_.onActivateLicenseReply(reply.status, reply.body, nowMs());
     if (model_.consumePersistenceDirty())
-        saveAuthFile();
+        saveAuthFile(Save::answer);
     publishGate();
 }
 
@@ -338,26 +431,31 @@ bool LicensingBoundary::consumeVerificationUrl(std::string& url)
 // entitlement answer with the moment it arrived. The licence key itself is
 // never written: the server binds the key to the account, and the slot is
 // the entitlement.
-void LicensingBoundary::saveAuthFile()
+void LicensingBoundary::saveAuthFile(Save what)
 {
     if (authFile_.empty())
         return;
+
+    // Every other instance writes this file too, also in another DAW.
+    const platform::FileLock lock(authFile_);
+    const auto onDisk = readObject(authFile_);
+    // The account in the file is another instance's work unless it is still
+    // the one this instance knows. A missing or damaged file is written whole.
+    const bool accountIsNewer = onDisk.has_value() && accountPart(*onDisk) != knownAccount_;
+    const bool writeAccount = !onDisk.has_value() || what == Save::account
+        || (what == Save::answer && varText((*onDisk)["token"]) == knownToken_);
 
     // The trial budget is shared by every instance on this computer: never
     // write back more time than another instance already left on disk.
     auto trialRemaining = model_.snapshot().trialMs;
     auto trialExpired = model_.snapshot().trialExpired;
-    if (const auto existing = platform::readFile(authFile_, 1u << 20))
+    if (onDisk.has_value())
     {
-        const auto onDisk = platform::Json::parse(*existing);
-        if (onDisk.has_value() && onDisk->isObject())
-        {
-            const auto& storedRemaining = (*onDisk)["trial_remaining_ms"];
-            if (isNumber(storedRemaining))
-                trialRemaining = std::min(trialRemaining, storedRemaining.asDouble());
-            if (flagAt(*onDisk, "trial_expired", false))
-                trialExpired = true;
-        }
+        const auto& storedRemaining = (*onDisk)["trial_remaining_ms"];
+        if (isNumber(storedRemaining))
+            trialRemaining = std::min(trialRemaining, storedRemaining.asDouble());
+        if (flagAt(*onDisk, "trial_expired", false))
+            trialExpired = true;
     }
     if (trialExpired || trialRemaining <= 0.0)
     {
@@ -372,24 +470,44 @@ void LicensingBoundary::saveAuthFile()
 
     const auto& cached = model_.cached();
 
-    auto object = platform::Json::object();
-    object.set("token", model_.token());
-    object.set("display_name", model_.user());
-    object.set("device_id", deviceId_);
-    object.set("subscribed", cached.subscribed);
-    object.set("plugin_entitled", cached.entitled);
-    object.set("subscription_entitles", cached.subscriptionEntitles);
-    object.set("license_entitles", cached.licenseEntitles);
-    object.set("license_account_active", cached.licenseAccountActive);
-    object.set("license_device_active", cached.licenseDeviceActive);
-    object.set("license_status", cached.licenseStatus);
-    object.set("devices_used", cached.devicesUsed);
-    object.set("device_limit", cached.deviceLimit);
-    object.set("verified_at", static_cast<std::int64_t>(model_.verifiedAtMs()));
+    auto object = onDisk.value_or(platform::Json::object());
+    if (writeAccount)
+    {
+        object.set("token", model_.token());
+        object.set("display_name", model_.user());
+        object.set("device_id", deviceId_);
+        object.set("subscribed", cached.subscribed);
+        object.set("plugin_entitled", cached.entitled);
+        object.set("subscription_entitles", cached.subscriptionEntitles);
+        object.set("license_entitles", cached.licenseEntitles);
+        object.set("license_account_active", cached.licenseAccountActive);
+        object.set("license_device_active", cached.licenseDeviceActive);
+        object.set("license_status", cached.licenseStatus);
+        object.set("devices_used", cached.devicesUsed);
+        object.set("device_limit", cached.deviceLimit);
+        object.set("verified_at", static_cast<std::int64_t>(model_.verifiedAtMs()));
+    }
     object.set("trial_remaining_ms", static_cast<std::int64_t>(trialRemaining));
     object.set("trial_expired", trialExpired);
-    platform::writeFileAtomically(authFile_, object.dump());
-    authFileTimeMs_ = platform::fileModificationTimeMs(authFile_);
+    const bool written = platform::writeFileAtomically(authFile_, object.dump());
+    if (writeAccount && written)
+    {
+        knownAccount_ = accountPart(object);
+        knownToken_ = model_.token();
+    }
+    // 0 = read it at the next check: another instance's account is waiting.
+    authFileTimeMs_ = accountIsNewer && !writeAccount ? 0 : settledTime(platform::fileModificationTimeMs(authFile_));
+}
+
+void LicensingBoundary::readTrial(const platform::Json& stored)
+{
+    // The remaining trial budget. A file written before it was persisted
+    // has none, and keeps the budget this model already holds.
+    const auto& trialRemaining = stored["trial_remaining_ms"];
+    if (isNumber(trialRemaining))
+        model_.restoreTrial(trialRemaining.asDouble(), flagAt(stored, "trial_expired", false));
+    else if (flagAt(stored, "trial_expired", false))
+        model_.restoreTrial(0.0, true);
 }
 
 void LicensingBoundary::loadAuthFile()
@@ -409,66 +527,27 @@ void LicensingBoundary::loadAuthFile()
         return true;
     };
 
-    const auto stored = authFile_.empty() ? std::nullopt : platform::readFile(authFile_, 1u << 20);
-    if (!stored.has_value())
+    const auto fileTime = authFile_.empty() ? 0 : platform::fileModificationTimeMs(authFile_);
+    const auto document = readShared(authFile_);
+    if (!document.has_value())
     {
         restoreDeviceId({});
         model_.loadToken({}, {}, {}, 0);
-        saveAuthFile();
-        return;
-    }
-
-    const auto document = platform::Json::parse(*stored);
-    if (!document.has_value() || !document->isObject())
-    {
-        restoreDeviceId({});
-        model_.loadToken({}, {}, {}, 0);
-        saveAuthFile();
+        saveAuthFile(Save::account);
         return;
     }
 
     const auto& parsed = *document;
     const auto deviceIdWasCreated = restoreDeviceId(varText(parsed["device_id"]));
 
-    CachedEntitlement cached;
-    cached.entitled = flagAt(parsed, "plugin_entitled", false);
-    cached.subscribed = flagAt(parsed, "subscribed", false);
-    cached.subscriptionEntitles = flagAt(parsed, "subscription_entitles", false);
-    cached.licenseEntitles = flagAt(parsed, "license_entitles", false);
-    cached.licenseAccountActive = flagAt(parsed, "license_account_active", false);
-    cached.licenseDeviceActive = flagAt(parsed, "license_device_active", false);
-    cached.licenseStatus = varText(parsed["license_status"]);
-    if (cached.licenseStatus.empty())
-        cached.licenseStatus = licenseStatusNone;
-    cached.devicesUsed = intAt(parsed, "devices_used", 0);
-    cached.deviceLimit = intAt(parsed, "device_limit", deviceActivationLimit);
-
-    // A cache that claims access but names no route is not trusted, and
-    // `licensed` is re-derived by applyCachedEntitlement from the route's own
-    // window - never from the stored flag alone.
-    if (offlineGraceDays(cached) <= 0.0)
-    {
-        cached.entitled = false;
-        cached.licenseEntitles = false;
-        cached.subscriptionEntitles = false;
-    }
-
-    const auto token = varText(parsed["token"]);
-    const auto user = varText(parsed["display_name"]);
-    const auto verifiedAt = static_cast<std::int64_t>(varNumber(parsed["verified_at"]));
-
-    model_.loadToken(token, user, cached, verifiedAt);
-
-    // The remaining trial budget. A file written before it was persisted
-    // has none, and keeps the budget this model already holds.
-    const auto& trialRemaining = parsed["trial_remaining_ms"];
-    if (isNumber(trialRemaining))
-        model_.restoreTrial(trialRemaining.asDouble(), flagAt(parsed, "trial_expired", false));
-    else if (flagAt(parsed, "trial_expired", false))
-        model_.restoreTrial(0.0, true);
-    authFileTimeMs_ = platform::fileModificationTimeMs(authFile_);
+    model_.loadToken(varText(parsed["token"]), varText(parsed["display_name"]), storedEntitlement(parsed),
+                     static_cast<std::int64_t>(varNumber(parsed["verified_at"])));
+    readTrial(parsed);
+    authFileTimeMs_ = settledTime(fileTime);
+    knownAccount_ = accountPart(parsed);
+    knownToken_ = model_.token();
 
     if (deviceIdWasCreated)
-        saveAuthFile();
+        saveAuthFile(Save::account);
 }
 } // namespace chordengine::licensing

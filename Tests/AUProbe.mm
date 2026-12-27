@@ -17,18 +17,29 @@
 //   render       note-on/off through MusicDeviceMIDIEvent, output MIDI captured
 //                through kAudioUnitProperty_MIDIOutputCallback, audio finite
 //   state        ClassInfo round trip into a second instance; legacy fixtures
+//   new instance the instrument starts with its sound on, the MIDI FX with it off
+//   interrupted  a key released just before a reset, processing stopped with a
+//                chord held, MIDI sent from another thread: no note hangs
+//   editor       a setting changed in the Cocoa view is announced to the host
 //
 // --describe prints everything as JSON (used to compare 0.5.1 and the
 // 0.6 native build); --validate exits non-zero on any failed check.
 // Usage: AUProbe (--describe | --validate) <bundle.component> [--fixture <aupreset> --expect key=value ...]
 // =============================================================================
+#import <AppKit/AppKit.h>
+#import <objc/runtime.h>
 #import <AudioToolbox/AudioToolbox.h>
 #import <AudioUnit/AUCocoaUIView.h>
 #import <Foundation/Foundation.h>
 
+#include "UI/EditorGeometry.h"
+
+#include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace
@@ -163,7 +174,7 @@ NSMutableDictionary* describe(AudioUnit unit)
 
 // Initialises with `channels` on output 0 (if there is an output) and renders
 // a note through the unit; returns the MIDI it produced.
-bool renderNote(AudioUnit unit, UInt32 channels, MidiCapture& capture, bool& audioFinite)
+bool renderNote(AudioUnit unit, UInt32 channels, MidiCapture& capture, bool& audioFinite, float* peak = nullptr)
 {
     UInt32 outputs = 0, size = sizeof(outputs);
     AudioUnitGetProperty(unit, kAudioUnitProperty_ElementCount, kAudioUnitScope_Output, 0, &outputs, &size);
@@ -210,11 +221,182 @@ bool renderNote(AudioUnit unit, UInt32 channels, MidiCapture& capture, bool& aud
             return false;
         for (UInt32 c = 0; c < (outputs > 0 ? channels : 0); ++c)
             for (int i = 0; i < 512; ++i)
-                if (!std::isfinite(static_cast<float*>(list.buffers[c].mData)[i]))
+            {
+                const float sample = static_cast<float*>(list.buffers[c].mData)[i];
+                if (!std::isfinite(sample))
                     audioFinite = false;
+                if (peak != nullptr)
+                    *peak = std::max(*peak, std::abs(sample));
+            }
     }
     AudioUnitUninitialize(unit);
     return true;
+}
+
+// Renders one block of an initialised unit and returns the number of notes
+// its MIDI output has left on.
+int renderBlock(AudioUnit unit, MidiCapture& capture, float* peak = nullptr)
+{
+    static Float64 time = 0.0;
+    std::vector<float> left(512), right(512);
+    AudioTimeStamp stamp {};
+    stamp.mSampleTime = time;
+    time += 512.0;
+    stamp.mFlags = kAudioTimeStampSampleTimeValid;
+    AudioUnitRenderActionFlags flags = 0;
+    struct { UInt32 count; AudioBuffer buffers[2]; } list {};
+    list.count = 2;
+    list.buffers[0] = { 1, 512 * 4, left.data() };
+    list.buffers[1] = { 1, 512 * 4, right.data() };
+    AudioUnitRender(unit, &flags, &stamp, 0, 512, reinterpret_cast<AudioBufferList*>(&list));
+    if (peak != nullptr)
+    {
+        *peak = 0.0f;
+        for (int i = 0; i < 512; ++i)
+            *peak = std::max(*peak, std::abs(static_cast<float*>(list.buffers[0].mData)[i]));
+    }
+    std::vector<bool> on(128, false);
+    for (const auto& message : capture.messages)
+        if (message.size() == 3 && ((message[0] & 0xF0) == 0x90 || (message[0] & 0xF0) == 0x80))
+            on[message[1]] = (message[0] & 0xF0) == 0x90 && message[2] > 0;
+    return static_cast<int>(std::count(on.begin(), on.end(), true));
+}
+
+void checkInterruptedNotes(AudioUnit unit)
+{
+    MidiCapture capture;
+    AUMIDIOutputCallbackStruct callback { midiOutput, &capture };
+    AudioUnitSetProperty(unit, kAudioUnitProperty_MIDIOutputCallback, kAudioUnitScope_Global, 0, &callback, sizeof(callback));
+    AudioUnitInitialize(unit);
+    MusicDeviceMIDIEvent(unit, 0x90, 60, 100, 0);
+    check(renderBlock(unit, capture) == 4, "a chord is held");
+    AudioUnitReset(unit, kAudioUnitScope_Global, 0);
+    check(renderBlock(unit, capture) == 4, "a reset keeps the chord of a key that is still held");
+    MusicDeviceMIDIEvent(unit, 0x80, 60, 0, 0);
+    AudioUnitReset(unit, kAudioUnitScope_Global, 0);
+    check(renderBlock(unit, capture) == 0, "a key released just before a reset ends its chord");
+
+    MusicDeviceMIDIEvent(unit, 0x90, 60, 100, 0);
+    check(renderBlock(unit, capture) == 4, "a chord is held again");
+    MusicDeviceMIDIEvent(unit, 0x90, 64, 100, 0); // never rendered
+    AudioUnitUninitialize(unit);
+    AudioUnitInitialize(unit);
+    check(renderBlock(unit, capture) == 0, "processing stopped and started with a chord held: every note is released");
+    float peak = 1.0f;
+    check(renderBlock(unit, capture, &peak) == 0 && peak == 0.0f, "and nothing starts by itself");
+
+    // MIDI from a thread that is not the rendering one.
+    capture.messages.clear();
+    std::atomic<bool> sending { true };
+    std::atomic<int> blocks { 0 };
+    int accepted = 0;
+    std::thread sender([&]
+    {
+        for (int index = 0; index < 20000; ++index)
+        {
+            accepted += MusicDeviceMIDIEvent(unit, index % 2 == 0 ? 0x90 : 0x80, 60, 100, 0) == noErr;
+            // Paced by the renders, so the queue never fills.
+            if (index % 8 == 7)
+                for (const int seen = blocks.load(); blocks.load() == seen;)
+                    std::this_thread::yield();
+        }
+        sending = false;
+    });
+    std::size_t messages = 0;
+    while (sending.load())
+    {
+        renderBlock(unit, capture);
+        messages += capture.messages.size();
+        capture.messages.clear();
+        ++blocks;
+    }
+    sender.join();
+    renderBlock(unit, capture);
+    messages += capture.messages.size();
+    check(accepted == 20000 && messages == 80000,
+          "10,000 chords sent from another thread all start and end ("
+              + std::to_string(messages) + " of 80000 messages, " + std::to_string(accepted) + " of 20000 events accepted)");
+    AudioUnitUninitialize(unit);
+}
+
+// The plug-in state (XML text) inside the ClassInfo dictionary.
+NSString* stateText(AudioUnit unit)
+{
+    CFPropertyListRef info = nullptr;
+    UInt32 size = sizeof(info);
+    if (AudioUnitGetProperty(unit, kAudioUnitProperty_ClassInfo, kAudioUnitScope_Global, 0, &info, &size) != noErr || info == nullptr)
+        return @"";
+    NSData* data = ((__bridge_transfer NSDictionary*) info)[@"jucePluginState"];
+    NSString* text = data != nil ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : nil;
+    return text != nil ? text : @"";
+}
+
+// The real bundles check for updates when their editor opens. A test asks no
+// server: without a web address the request fails at once, as when offline.
+void takeOffline()
+{
+    Method method = class_getClassMethod(NSURL.class, @selector(URLWithString:));
+    using Original = NSURL* (*)(id, SEL, NSString*);
+    static auto original = reinterpret_cast<Original>(method_getImplementation(method));
+    method_setImplementation(method, imp_implementationWithBlock(^NSURL*(id self, NSString* text) {
+        return [text hasPrefix:@"http"] ? nil : original(self, @selector(URLWithString:), text);
+    }));
+}
+
+NSView* findControl(NSView* view, NSString* identifier)
+{
+    if ([view.identifier isEqualToString:identifier])
+        return view;
+    for (NSView* child in view.subviews)
+        if (NSView* found = findControl(child, identifier))
+            return found;
+    return nil;
+}
+
+void classInfoChanged(void* count, AudioUnit, AudioUnitPropertyID, AudioUnitScope, AudioUnitElement)
+{
+    ++*static_cast<int*>(count);
+}
+
+// Opens the AU's Cocoa view (in a window that is never shown) and clicks
+// OCTAVE UP: the host must be told that the state changed.
+void checkEditorAnnouncesChanges(AudioUnit unit)
+{
+    takeOffline();
+    [NSApplication sharedApplication];
+    AudioUnitCocoaViewInfo info {};
+    UInt32 size = sizeof(info);
+    AudioUnitGetProperty(unit, kAudioUnitProperty_CocoaUI, kAudioUnitScope_Global, 0, &info, &size);
+    NSString* className = (__bridge_transfer NSString*) info.mCocoaAUViewClass[0];
+    CFRelease(info.mCocoaAUViewBundleLocation);
+    id<AUCocoaUIBase> factory = [[NSClassFromString(className) alloc] init];
+    NSView* view = [factory uiViewForAudioUnit:unit withSize:NSMakeSize(800, 800)];
+    check(view != nil, "the Cocoa view opens");
+    if (view == nil)
+        return;
+    const NSSize room = NSScreen.mainScreen.visibleFrame.size;
+    const int opening = chordengine::ui::editorOpeningWidth(room.width, room.height);
+    check(std::lround(view.frame.size.width) == opening && std::lround(view.frame.size.height) == opening,
+          "the view opens at the size for this screen (" + std::to_string(opening) + ")");
+    NSWindow* window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 800, 800) styleMask:0
+                                                     backing:NSBackingStoreBuffered defer:YES];
+    window.releasedWhenClosed = NO;
+    [window.contentView addSubview:view];
+    int announced = 0;
+    AudioUnitAddPropertyListener(unit, kAudioUnitProperty_ClassInfo, classInfoChanged, &announced);
+    NSString* before = stateText(unit);
+    NSView* button = findControl(view, @"octave-up");
+    const NSPoint point = [button convertPoint:NSMakePoint(NSMidX(button.bounds), NSMidY(button.bounds)) toView:nil];
+    for (const auto type : { NSEventTypeLeftMouseDown, NSEventTypeLeftMouseUp })
+    {
+        NSEvent* event = [NSEvent mouseEventWithType:type location:point modifierFlags:0 timestamp:0 windowNumber:0
+                                             context:nil eventNumber:0 clickCount:1 pressure:1];
+        type == NSEventTypeLeftMouseDown ? [button mouseDown:event] : [button mouseUp:event];
+    }
+    check(![stateText(unit) isEqualToString:before] && announced == 1,
+          "a setting changed in the editor is announced as a new ClassInfo (" + std::to_string(announced) + ")");
+    AudioUnitRemovePropertyListenerWithUserData(unit, kAudioUnitProperty_ClassInfo, classInfoChanged, &announced);
+    [view removeFromSuperview];
 }
 } // namespace
 
@@ -352,6 +534,34 @@ int main(int argc, const char* argv[])
             check(ok, "MIDI FX initialises and processes without audio");
             check(capture.messages.size() == 8, "middle C produces a four-note chord on and off (" + std::to_string(capture.messages.size()) + " messages)");
             AudioComponentInstanceDispose(trial);
+        }
+
+        // A new instance: the instrument must be heard at once, so its sound
+        // starts on (it did not in 0.6.0 and 0.6.1).
+        check([stateText(unit) containsString:midiFx ? @"internalAudio=\"off\"" : @"internalAudio=\"on\""],
+              midiFx ? "MIDI FX: a new instance has no internal sound" : "instrument: a new instance starts with its sound on");
+        if (!midiFx)
+        {
+            AudioUnit fresh = nullptr;
+            AudioComponentInstanceNew(loaded.component, &fresh);
+            MidiCapture capture;
+            bool finite = false;
+            float peak = 0.0f;
+            check(renderNote(fresh, 2, capture, finite, &peak) && peak > 0.01f,
+                  "instrument: a new instance is heard (peak " + std::to_string(peak) + ")");
+            AudioComponentInstanceDispose(fresh);
+        }
+        {
+            AudioUnit interrupted = nullptr;
+            AudioComponentInstanceNew(loaded.component, &interrupted);
+            checkInterruptedNotes(interrupted);
+            AudioComponentInstanceDispose(interrupted);
+        }
+        {
+            AudioUnit edited = nullptr;
+            AudioComponentInstanceNew(loaded.component, &edited);
+            checkEditorAnnouncesChanges(edited);
+            AudioComponentInstanceDispose(edited);
         }
 
         // State: ClassInfo round trip into a fresh instance.

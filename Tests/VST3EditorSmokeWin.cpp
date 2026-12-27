@@ -25,6 +25,9 @@
 #include "pluginterfaces/vst/ivstcomponent.h"
 #include "pluginterfaces/vst/ivsteditcontroller.h"
 
+#include "UI/EditorGeometry.h"
+
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -100,6 +103,15 @@ public:
     int resizes = 0;
     int lastWidth = 0, lastHeight = 0;
 };
+
+// The size the editor should open with (100 %) on the monitor of `window`.
+int openingWidthOn(HWND window)
+{
+    MONITORINFO info {};
+    info.cbSize = sizeof(info);
+    GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTOPRIMARY), &info);
+    return chordengine::ui::editorOpeningWidth(info.rcWork.right - info.rcWork.left, info.rcWork.bottom - info.rcWork.top);
+}
 
 HWND createParent()
 {
@@ -216,6 +228,33 @@ void click(HWND window, int x, int y)
     SendMessageW(window, WM_LBUTTONUP, 0, at);
 }
 
+// Opens the menu at a point of the editor and returns its entries as Windows
+// has them ("&&" shows as "&"); the menu closes without a choice.
+std::vector<std::wstring> menuShownAt(HWND window, int x, int y)
+{
+    static std::vector<std::wstring> entries;
+    entries.clear();
+    const auto read = [](HWND, UINT, UINT_PTR, DWORD)
+    {
+        HWND shown = FindWindowW(L"#32768", nullptr);
+        DWORD process = 0;
+        if (shown == nullptr || (GetWindowThreadProcessId(shown, &process), process != GetCurrentProcessId()))
+            return;
+        HMENU menu = reinterpret_cast<HMENU>(SendMessageW(shown, 0x01E1 /* MN_GETHMENU */, 0, 0));
+        for (int index = 0; index < GetMenuItemCount(menu); ++index)
+        {
+            wchar_t text[256] {};
+            GetMenuStringW(menu, static_cast<UINT>(index), text, 256, MF_BYPOSITION);
+            entries.emplace_back(text);
+        }
+        EndMenu();
+    };
+    const UINT_PTR timer = SetTimer(nullptr, 0, 150, read);
+    click(window, x, y);
+    KillTimer(nullptr, timer);
+    return entries;
+}
+
 SIZE clientSize(HWND window)
 {
     RECT rect {};
@@ -290,15 +329,18 @@ int main(int argc, char** argv)
             if (scaling != nullptr)
                 check(scaling->setContentScaleFactor(1.0f) == kResultTrue, "setContentScaleFactor(1)" + r);
             ViewRect size {};
-            check(view->getSize(&size) == kResultOk && size.getWidth() == 800 && size.getHeight() == 800,
-                  "getSize is the 800 x 800 design" + r);
+            // 800 x 800, or what fits the monitor the test runs on.
+            const int opening = openingWidthOn(parent);
+            std::printf("opening size on this screen: %d\n", opening);
+            check(view->getSize(&size) == kResultOk && size.getWidth() == opening && size.getHeight() == opening,
+                  "getSize is the design size, or what fits this screen (" + std::to_string(size.getWidth()) + ")" + r);
             check(view->canResize() == kResultTrue, "the view is resizable" + r);
             check(view->attached(parent, kPlatformTypeHWND) == kResultOk, "attached(HWND)" + r);
             pump(250);
             HWND child = editorChild(parent);
             check(child != nullptr, "the editor window is a child of the host window" + r);
             if (child != nullptr)
-                check(clientSize(child).cx == 800 && clientSize(child).cy == 800, "the editor window is 800 x 800" + r);
+                check(clientSize(child).cx == opening && clientSize(child).cy == opening, "the editor window has that size" + r);
             HWND field = child != nullptr ? FindWindowExW(child, nullptr, L"EDIT", nullptr) : nullptr;
             check(field != nullptr, "the licence key field exists" + r);
 
@@ -328,7 +370,8 @@ int main(int argc, char** argv)
                     check(clientSize(child).cx == 1500, "150 %: the window is resized" + r);
                 ViewRect scaledMin(0, 0, 10, 10);
                 view->checkSizeConstraint(&scaledMin);
-                check(scaledMin.getWidth() == 960, "150 %: the minimum is 640 points = 960 pixels" + r);
+                check(scaledMin.getWidth() == std::lround(1.5 * std::min(opening, 640)),
+                      "150 %: the minimum is 640 points = 960 pixels (or the smaller opening size)" + r);
                 scaling->setContentScaleFactor(1.0f);
                 scaling->release();
             }
@@ -350,6 +393,15 @@ int main(int argc, char** argv)
                 const auto dir = captureDirectory();
                 const int colours = captureWindow(child, dir + L"ChordEngine-Windows-hosted-chord.png");
                 check(colours > 4, "the hosted window shows the editor (" + std::to_string(colours) + " colours sampled)");
+                const auto presets = menuShownAt(child, 172, 268);
+                bool rAndB = false, single = false;
+                for (const auto& entry : presets)
+                {
+                    rAndB = rAndB || entry == L"R&&B";
+                    single = single || entry == L"R&B";
+                }
+                check(rAndB && !single, "the preset menu shows R&B with its ampersand (" + std::to_string(presets.size())
+                                            + " entries)");
                 click(child, 734, 36); // INFO
                 pump(100);
                 HWND key = FindWindowExW(child, nullptr, L"EDIT", nullptr);
@@ -403,6 +455,37 @@ int main(int argc, char** argv)
     if (exitDll != nullptr)
         exitDll();
     FreeLibrary(module);
+
+    // Unloaded and loaded again in the same process (0.6.2), at another
+    // address if Windows grants it: the new copy's timers and jobs run.
+    if (failures == 0)
+    {
+        void* blocker = GetModuleHandleA(argv[1]) == nullptr ? VirtualAlloc(module, 4096, MEM_RESERVE, PAGE_NOACCESS) : nullptr;
+        HMODULE again = LoadLibraryA(argv[1]);
+        check(again != nullptr, "the module loads again");
+        std::printf("reloaded at %s address\n", again == module ? "the same" : "another");
+        if (again != nullptr)
+        {
+            reinterpret_cast<InitDll>(reinterpret_cast<void*>(GetProcAddress(again, "InitDll")))();
+            IPluginFactory* factory = reinterpret_cast<GetFactory>(reinterpret_cast<void*>(GetProcAddress(again, "GetPluginFactory")))();
+            PClassInfo info {};
+            factory->getClassInfo(0, &info);
+            Vst::IComponent* component = nullptr;
+            factory->createInstance(info.cid, Vst::IComponent::iid, reinterpret_cast<void**>(&component));
+            check(component != nullptr && component->initialize(nullptr) == kResultOk, "the reloaded component initialises");
+            pump(500); // its licensing timer
+            if (component != nullptr)
+            {
+                component->terminate();
+                component->release();
+            }
+            check(true, "the reloaded module runs");
+            reinterpret_cast<InitDll>(reinterpret_cast<void*>(GetProcAddress(again, "ExitDll")))();
+            FreeLibrary(again);
+        }
+        if (blocker != nullptr)
+            VirtualFree(blocker, 0, MEM_RELEASE);
+    }
     OleUninitialize();
     std::printf("%s: %d passed, %d failed\n", failures == 0 ? "VST3 EDITOR SMOKE PASSED" : "VST3 EDITOR SMOKE FAILED",
                 passes, failures);

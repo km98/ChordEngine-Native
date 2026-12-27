@@ -304,7 +304,92 @@ int main()
         casePassed();
     }
 
-    constexpr int expectedCaseCount = 8;
+    // 9. Two instances in one project (0.6.2). A sign-in in one of them is
+    //    not undone by the other's trial saves, and reaches it by itself.
+    {
+        const auto file = freshAuthFile("two-instances");
+        const auto storedToken = [&file]
+        { return chordengine::test::parseJson(chordengine::test::readText(file))["token"].asString(); };
+        const auto signIn = [](Rig& rig)
+        {
+            rig.runtime->boundary().signInButtonClicked();
+            rig.runtime->boundary().deliverAuthStartReply(
+                HttpReply { 200, object({ { "device_code", "device" }, { "user_code", "ABCD" } }), true });
+            rig.runtime->boundary().deliverAuthPollReply(
+                HttpReply { 200, object({ { "status", "approved" }, { "token", "new-token" }, { "display_name", "Member" } }), true });
+        };
+        auto a = std::make_unique<Rig>(file);
+        auto b = std::make_unique<Rig>(file);
+        a->activity = b->activity = true; // both play on the trial
+        a->run(300.0);
+        b->run(300.0);
+        signIn(*a);
+        require(storedToken() == "new-token", "two instances: the sign-in is saved");
+        b->runtime->boundary().flushTrial(); // B saves before it has read the file again
+        require(storedToken() == "new-token", "two instances: another instance's save keeps the sign-in");
+        b->run(1000.0);
+        require(chordengine::licensing::isSignedIn(b->runtime->boundary().snapshot())
+                    && b->runtime->boundary().storeToken() == "new-token",
+                "two instances: within a second the other one is signed in too");
+        b->run(200.0);
+        require(b->auth->entitlementCalls == 1 && b->auth->lastToken == "new-token",
+                "two instances: it verifies the new account once");
+        const auto entitledAnswer = [](bool entitled)
+        {
+            return object({ { "subscribed", entitled }, { "plugin_entitled", entitled },
+                            { "subscription", object({ { "active", entitled }, { "covers_product", true } }) } });
+        };
+        a->runtime->boundary().deliverEntitlementsReply(HttpReply { 200, entitledAnswer(true), true });
+        b->run(1200.0);
+        require(b->licensed() && b->auth->entitlementCalls == 1,
+                "two instances: a verified answer is shared without asking the server again");
+
+        // An unsigned instance closing last does not erase it either.
+        a.reset();
+        b->runtime->boundary().flushTrial();
+        b.reset();
+        require(storedToken() == "new-token", "two instances: closing the project keeps the sign-in");
+        Rig next(file);
+        require(next.licensed(), "two instances: the next session starts signed in");
+        casePassed();
+    }
+
+    // 10. Signing out in one instance signs the others out, and an older
+    //     answer still on its way to one of them does not bring it back.
+    {
+        const auto file = freshAuthFile("two-instances-out");
+        writeMemberFile(file, 0.0);
+        Rig a(file), b(file);
+        b.runtime->tick(100.0, chordengine::platform::currentTimeMillis());
+        require(b.auth->pending != nullptr, "sign out: the other instance has a check in flight");
+        a.runtime->boundary().signOutButtonClicked();
+        b.runtime->boundary().deliverEntitlementsReply(HttpReply { 200, lapsedAnswer(), true }); // saves an answer
+        const auto stored = [&file] { return chordengine::test::parseJson(chordengine::test::readText(file)); };
+        require(stored()["token"].asString().empty(), "sign out: another instance does not write the old token back");
+        b.run(1100.0);
+        require(!chordengine::licensing::isSignedIn(b.runtime->boundary().snapshot()) && !b.licensed(),
+                "sign out: reaches the other instance");
+        const auto late = object({ { "subscribed", true }, { "plugin_entitled", true },
+                                   { "subscription", object({ { "active", true }, { "covers_product", true } }) } });
+        b.auth->pending(HttpReply { 200, late, true });
+        require(!b.licensed() && stored()["token"].asString().empty()
+                    && !chordengine::licensing::isSignedIn(b.runtime->boundary().snapshot()),
+                "sign out: a late answer for the old account is ignored");
+        casePassed();
+    }
+
+    // 11. A damaged file (seen mid-write) signs nobody out.
+    {
+        const auto file = freshAuthFile("damaged");
+        writeMemberFile(file, 0.0);
+        Rig rig(file);
+        chordengine::platform::writeFileAtomically(file, "{\"token\":");
+        rig.run(1500.0);
+        require(rig.licensed(), "damaged file: the running instance stays signed in");
+        casePassed();
+    }
+
+    constexpr int expectedCaseCount = 11;
     require(casesPassed == expectedCaseCount, "every licensing runtime case must run");
     std::cout << "ChordEngine licensing runtime tests passed (" << casesPassed << " cases)" << std::endl;
     return 0;

@@ -4,9 +4,6 @@
 
 #include "Platform/Platform.h"
 
-#include <chrono>
-#include <thread>
-
 namespace chordengine::updates
 {
 bool shouldRetryCheck(const TransportReply& reply, const UpdateResponse& parsed)
@@ -29,8 +26,8 @@ UpdateService::UpdateService(std::string currentVersion, std::filesystem::path c
 {
 }
 
-// The worker queue waits up to 3 s for the in-flight round trip; a slower one
-// finishes on its own with the shared state it holds.
+// The worker queue stops the in-flight round trip; the job works on the shared
+// state it holds.
 UpdateService::~UpdateService() = default;
 
 void UpdateService::ensureStartupCheck()
@@ -111,7 +108,8 @@ UpdateView UpdateService::performCheckOn(Shared& shared)
         if (attempt == maxCheckAttempts || !shouldRetryCheck(reply, parsed))
             break;
 
-        std::this_thread::sleep_for(std::chrono::milliseconds(retryBackoffMs));
+        if (!platform::pauseJob(retryBackoffMs))
+            break; // the editor closed
     }
 
     const auto finishedAtMs = platform::currentTimeMillis();

@@ -2,6 +2,7 @@
 
 #include <array>
 #include <atomic>
+#include <bitset>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -18,6 +19,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 // Builds with an audio output (the VST3 and the ChordEngine Instrument AU) can
 // play the generated chords through the internal synth. The MIDI FX AU has no
@@ -25,7 +27,9 @@
 #ifndef CHORDENGINE_AUDIO_OUTPUT
  #define CHORDENGINE_AUDIO_OUTPUT 0
 #endif
-// The instrument variant starts with internal audio on; the others off.
+// The instrument variant starts with internal audio on; the others off. Like
+// CHORDENGINE_AUDIO_OUTPUT it is a default of the constructor's arguments
+// only: the processor itself is compiled once, for every bundle.
 #ifndef CHORDENGINE_INTERNAL_AUDIO_DEFAULT_ON
  #define CHORDENGINE_INTERNAL_AUDIO_DEFAULT_ON 0
 #endif
@@ -52,7 +56,8 @@ struct HostTransport
 class ChordEngineAudioProcessor final
 {
 public:
-    explicit ChordEngineAudioProcessor(bool withAudioOutput = CHORDENGINE_AUDIO_OUTPUT != 0);
+    explicit ChordEngineAudioProcessor(bool withAudioOutput = CHORDENGINE_AUDIO_OUTPUT != 0,
+                                       bool internalAudioOn = CHORDENGINE_INTERNAL_AUDIO_DEFAULT_ON != 0);
     ~ChordEngineAudioProcessor();
     ChordEngineAudioProcessor(const ChordEngineAudioProcessor&) = delete;
     ChordEngineAudioProcessor& operator=(const ChordEngineAudioProcessor&) = delete;
@@ -72,6 +77,18 @@ public:
     // may have no channels (the MIDI FX). Real-time safe after prepareToPlay.
     void processBlock(const chordengine::audio::AudioBlock& audio, chordengine::midi::MidiEventList& midi,
                       const HostTransport& transport = {});
+
+    // One block while the host bypasses the plug-in: the input MIDI passes
+    // through unchanged. The first bypassed block ends every chord still
+    // sounding (note-offs in `midi`, the internal sound fades out) and forgets
+    // held keys and the pedal; the first processBlock() afterwards ends the
+    // notes that passed through and starts clean. Real-time safe.
+    void processBlockBypassed(const chordengine::audio::AudioBlock& audio,
+                              chordengine::midi::MidiEventList& midi) noexcept;
+
+    // The host switched the plug-in off: the next block ends every chord that
+    // was sounding (note-offs in `midi`) and starts silent. Any thread.
+    void endNotesAtNextBlock() noexcept { endNotesRequested_.store(true, std::memory_order_release); }
 
     static constexpr std::size_t midiEventCapacity = 4096;
 
@@ -142,6 +159,8 @@ public:
     std::uint8_t recorderState() const noexcept { return recorderState_.load(std::memory_order_acquire); }
     std::uint8_t recorderTakeCount() const noexcept { return recorderTakeCount_.load(std::memory_order_acquire); }
     int recorderRecordedEventCount() const noexcept { return recorderRecordedEventCount_.load(std::memory_order_acquire); }
+    // The take reached the recorder's length limit: what was played until then
+    // is kept. Stays set after the take is stored, until the next arm.
     bool isRecorderOverflowed() const noexcept { return recorderOverflowed_.load(std::memory_order_acquire); }
     static constexpr const char* helpFeedbackUrl = "https://music-prod.com/plugin/chordengine-feedback";
 
@@ -272,7 +291,13 @@ private:
     void updateNoteState(const chordengine::midi::NoteEvent& event) noexcept;
     void updateOutputNoteState(const chordengine::midi::NoteEvent& event) noexcept;
     void clearSustainedTriggerStates() noexcept;
+    // Audio thread: ends every generated note, adding its note-off to `output`.
+    void releaseGeneratedNotes(chordengine::midi::MidiEventList& output) noexcept;
     void clearOutputNoteStates() noexcept;
+    // prepareToPlay / releaseResources forget what is sounding; its note-offs
+    // go out with the next block (endInterruptedNotes, audio thread).
+    void rememberSoundingNotes() noexcept;
+    void endInterruptedNotes(chordengine::midi::MidiEventList& output) noexcept;
     void updateConfigurationField(std::uint64_t mask, std::uint64_t value) noexcept;
     struct RecorderMidiEvent
     {
@@ -291,9 +316,12 @@ private:
         std::int64_t startTick = 0;
         std::size_t startEventIndex = 0;
     };
+    // Preallocated for the recording and each take: 2,048 four-note chords.
+    static constexpr std::size_t recorderEventCapacity = 16384;
+    static constexpr std::size_t maximumChordNotes = 6;
     struct RecorderTake
     {
-        std::array<RecorderMidiEvent, 4096> events {};
+        std::vector<RecorderMidiEvent> events = std::vector<RecorderMidiEvent>(recorderEventCapacity);
         std::size_t eventCount = 0;
         double tempoBpm = 120.0;
         int noteCount = 0;
@@ -301,7 +329,6 @@ private:
         int timeSignatureNumerator = 4;
         int timeSignatureDenominator = 4;
     };
-    static constexpr std::size_t recorderEventCapacity = 4096;
     void recordGeneratedEvent(const chordengine::midi::NoteEvent& event) noexcept;
     void resetRecorderCapture() noexcept;
     bool finalizeRecorderTake() noexcept;
@@ -332,6 +359,10 @@ private:
     std::atomic<int> uiMidiWrite_ { 0 };
     std::atomic<int> uiMidiRead_ { 0 };
     void pushUiEvent(const UiMidiEvent& event) noexcept;
+    // Message thread: the keys whose note-on is queued or was delivered, and
+    // whose note-off therefore has a slot kept free.
+    std::array<std::bitset<128>, 16> uiNotesDown_ {};
+    int uiNotesDownCount_ = 0;
     // The current block's transport (audio thread).
     HostTransport transport_ {};
     // Preallocated in prepareToPlay: the block's output events.
@@ -353,9 +384,16 @@ private:
     std::optional<PackPreset> packPresetSelection_;
 
     chordengine::audio::InternalSynth internalSynth_;
-    std::atomic<bool> internalAudioEnabled_ { CHORDENGINE_INTERNAL_AUDIO_DEFAULT_ON != 0 };
+    std::atomic<bool> internalAudioEnabled_ { false };
     std::atomic<std::uint8_t> internalSound_ { 0 };
     bool internalAudioWasEnabled_ = false; // audio thread
+    // Audio thread: whether the last block was bypassed, and the notes that
+    // passed through and are still on (bit n = note n, per channel).
+    bool wasBypassed_ = false;
+    std::array<std::bitset<128>, 16> passedThroughNotes_ {};
+    // Notes that were sounding when the host stopped or restarted processing.
+    std::array<std::bitset<128>, 16> interruptedNotes_ {};
+    std::atomic<bool> endNotesRequested_ { false };
     static_assert(std::atomic<std::uint64_t>::is_always_lock_free,
                   "The MIDI-thread configuration snapshot must be lock-free");
     static_assert(std::atomic<bool>::is_always_lock_free,
@@ -382,9 +420,10 @@ private:
     std::atomic<std::uint8_t> recorderTakeCount_ { 0 };
     std::atomic<int> recorderRecordedEventCount_ { 0 };
     std::atomic<bool> recorderOverflowed_ { false };
-    std::array<RecorderMidiEvent, recorderEventCapacity> recorderEventBuffer_ {};
+    std::vector<RecorderMidiEvent> recorderEventBuffer_ = std::vector<RecorderMidiEvent>(recorderEventCapacity);
     std::size_t recorderEventCount_ = 0;
     std::int64_t recorderLastTick_ = 0;
+    std::int64_t recorderLastNoteOnTick_ = -1;
     std::array<RecorderNote, 256> recorderOpenNotes_ {};
     std::size_t recorderOpenNoteCount_ = 0;
     std::array<RecorderTake, 3> recorderTakes_ {};

@@ -3,6 +3,8 @@
 #import <Foundation/Foundation.h>
 #include <CommonCrypto/CommonDigest.h>
 #include <Security/SecRandom.h>
+#include <fcntl.h>
+#include <sys/file.h>
 #include <unistd.h>
 #include <mach/mach_time.h>
 #include <pthread.h>
@@ -11,6 +13,7 @@
 #include "Platform.h"
 #include "ObjCNames.h"
 
+#include <cerrno>
 #include <chrono>
 #include <cstdio>
 #include <fstream>
@@ -180,10 +183,42 @@ std::int64_t fileModificationTimeMs(const std::filesystem::path& path)
          + static_cast<std::int64_t>(info.st_mtimespec.tv_nsec / 1000000);
 }
 
+FileLock::FileLock(const std::filesystem::path& file)
+{
+    std::error_code error;
+    std::filesystem::create_directories(file.parent_path(), error);
+    auto path = file;
+    path += ".lock";
+    const int descriptor = ::open(path.c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0600);
+    if (descriptor < 0)
+        return;
+    for (int waited = 0; ::flock(descriptor, LOCK_EX | LOCK_NB) != 0; ++waited)
+    {
+        // Another DAW holds it: wait. Any other error (a disk without file
+        // locks): waiting does not help.
+        if ((errno != EWOULDBLOCK && errno != EINTR) || waited >= maximumWaitMs)
+        {
+            ::close(descriptor);
+            return;
+        }
+        ::usleep(1000);
+    }
+    handle_ = descriptor;
+}
+
+FileLock::~FileLock()
+{
+    if (handle_ >= 0)
+        ::close(static_cast<int>(handle_)); // releases the lock
+}
+
 // ---- HTTP -------------------------------------------------------------------
 HttpResponse httpRequest(const HttpRequest& request)
 {
     HttpResponse response;
+    CancelSignal* const signal = request.finishWhenClosing ? nullptr : currentCancelSignal();
+    if (signal != nullptr && signal->cancelled())
+        return response;
     @autoreleasepool
     {
         NSURL* url = [NSURL URLWithString:[NSString stringWithUTF8String:request.url.c_str()]];
@@ -224,6 +259,7 @@ HttpResponse httpRequest(const HttpRequest& request)
             dispatch_semaphore_signal(done);
         }];
         [task resume];
+        const CancelSignal::Scope stopTask(signal, [task] { [task cancel]; });
         const auto waitNs = static_cast<int64_t>(request.totalTimeoutMs + 2000) * NSEC_PER_MSEC;
         if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, waitNs)) != 0)
         {
@@ -232,6 +268,8 @@ HttpResponse httpRequest(const HttpRequest& request)
             response.timedOut = true;
         }
         [session finishTasksAndInvalidate];
+        if (signal != nullptr && signal->cancelled())
+            return {};
 
         if (failure != nil && failure.code == NSURLErrorTimedOut)
             response.timedOut = true;
@@ -253,6 +291,8 @@ HttpResponse httpRequest(const HttpRequest& request)
 
 // ---- threads ------------------------------------------------------------------
 void initialiseMainThread() {}
+void releaseMainThread() {}
+void keepModuleLoaded() noexcept {}
 
 bool isMainThread() noexcept
 {

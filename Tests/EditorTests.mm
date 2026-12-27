@@ -9,6 +9,7 @@
 #include "Platform/Platform.h"
 #include "PluginProcessor.h"
 #include "UI/EditorHost.h"
+#include "UI/EditorWidgets.h"
 #include "Updates/UpdateTransport.h"
 
 #include <algorithm>
@@ -50,6 +51,10 @@ public:
     }
     ChordEngineAudioProcessor& processor() override { return *processor_; }
     bool requestEditorSize(int, int) override { return false; }
+    int smallestEditorWidth() const override { return smallest; }
+    int smallest = ui::editorMinimumWidth;
+    void settingsChanged() override { ++settingsChanges; }
+    int settingsChanges = 0;
     std::unique_ptr<ChordEngineAudioProcessor> processor_;
 };
 
@@ -147,6 +152,22 @@ int main()
             check(ui::pressEditorPiano(editor, cSharp) == 61, "piano: black keys are hit first");
             ui::releaseEditorPiano(editor);
             runBlock(processor);
+            {
+                // The mouse is taken away while a key is down (0.6.2; on
+                // Windows another window can do that): the chord ends.
+                ui::Piano piano(processor);
+                piano.pressNote(60);
+                check(count(runBlock(processor), true) == 4, "piano: C4 is held");
+                ui::Widget& widget = piano;
+                widget.mouseCancelled();
+                check(piano.heldNote() < 0 && count(runBlock(processor), false) == 4,
+                      "piano: a cancelled press releases the key and its chord");
+                int clicks = 0;
+                ui::PillButton button("test-button", "Test", 14.0f, 28.0f, 12.0f);
+                button.onClick = [&clicks] { ++clicks; };
+                button.mouseCancelled();
+                check(clicks == 0, "a button's cancelled press is not a click");
+            }
 
             // Preset previous / next and the selector.
             const auto preset = processor.configurationSnapshot().preset;
@@ -313,9 +334,30 @@ int main()
             check(ui::clickEditorControl(editor, "chord-button") && ui::isEditorControlVisible(editor, "piano-display"),
                   "CHORD navigation");
 
-            // Scaling 640 .. 1280, aspect kept.
-            for (const int width : { 640, 800, 1280 })
+            // The opening size (points): the design size where it fits, less on
+            // small screens. Arguments: the screen without menu bar / Dock / taskbar.
+            check(ui::editorOpeningWidth(1920, 1040) == 800, "1920 x 1080 with taskbar opens at 800");
+            check(ui::editorOpeningWidth(1366, 728) == 640, "1366 x 768 with taskbar opens at 640");
+            check(ui::editorOpeningWidth(1440, 805) == 717, "a 13-inch Mac (1440 x 900, menu bar and Dock) opens at 717");
+            check(ui::editorOpeningWidth(1280, 672) == 584, "1920 x 1080 at 150 % opens at 584");
+            check(ui::editorOpeningWidth(600, 2000) == 576, "a narrow screen limits the width");
+            check(ui::editorOpeningWidth(800, 400) == 480, "never under 480");
+            check(ui::editorOpeningWidth(0, 0) == 800 && ui::editorOpeningWidth(std::nan(""), 700) == 800,
+                  "an unknown screen gives the design size");
+            for (int height = 568; height <= 2000; ++height)
             {
+                const int opening = ui::editorOpeningWidth(3000, height);
+                check(opening + ui::editorHostReserveHeight <= height || opening == 480,
+                      "the window fits a screen of " + std::to_string(height));
+            }
+            check(ui::openingEditorWidth(nil) == ui::editorOpeningWidth(NSScreen.mainScreen.visibleFrame.size.width,
+                                                                        NSScreen.mainScreen.visibleFrame.size.height),
+                  "the opening size is the one for this screen");
+
+            // Scaling 480 (small screens only) .. 1280, aspect kept.
+            for (const int width : { 480, 584, 640, 800, 1280 })
+            {
+                host.smallest = std::min(width, ui::editorMinimumWidth);
                 ui::resizeEditorTo(editor, width);
                 const CGRect piano = ui::editorControlBounds(editor, "piano-display");
                 check(std::lround(editor.frame.size.width) == width
@@ -353,6 +395,10 @@ int main()
             check(std::lround(editor.frame.size.width) == 1280, "resize clamps at 1280");
             ui::resizeEditorTo(editor, 100);
             check(std::lround(editor.frame.size.width) == 640, "resize clamps at 640");
+            host.smallest = 584;
+            ui::resizeEditorTo(editor, 100);
+            check(std::lround(editor.frame.size.width) == 584, "and at the opening size where that is smaller");
+            host.smallest = ui::editorMinimumWidth;
 
             // The expiry gate: a used-up trial closes the gate and owns the page.
             ui::resizeEditorTo(editor, 800);
@@ -366,6 +412,109 @@ int main()
                   "an expired trial shows the gate instead of the page");
             check(ui::editorControlText(editor, "trial-gate-title") == "ACCESS EXPIRED", "gate title");
 
+            // 0.6.2: INFO stays open behind the gate, for the licence key.
+            check(ui::editorControlText(editor, "trial-gate-sign-in") == "SIGN IN", "signed out: the gate offers SIGN IN");
+            check(ui::clickEditorControl(editor, "info-button"), "INFO opens after the trial");
+            for (const char* id : { "license-key-editor", "license-activate", "info-auth-hint", "sign-in" })
+                check(ui::isEditorControlVisible(editor, id), std::string("INFO after the trial shows ") + id);
+            check(!ui::isEditorControlVisible(editor, "trial-gate-title"), "the gate does not cover INFO");
+            ui::refreshEditor(editor);
+            check(ui::isEditorControlVisible(editor, "license-key-editor"), "INFO stays open");
+            for (const char* page : { "packs-button", "chord-button" })
+            {
+                check(ui::clickEditorControl(editor, page), std::string(page) + " after the trial");
+                check(ui::isEditorControlVisible(editor, "trial-gate-title")
+                          && !ui::isEditorControlVisible(editor, "piano-display")
+                          && !ui::isEditorControlVisible(editor, "packs-title")
+                          && !ui::isEditorControlVisible(editor, "license-key-editor"),
+                      std::string("the gate covers ") + page);
+            }
+
+            // Linking from the gate shows the code and can be cancelled.
+            auto& boundary = runtime.boundary();
+            using chordengine::licensing::HttpReply;
+            using chordengine::platform::Json;
+            boundary.signInButtonClicked();
+            auto start = Json::object();
+            start.set("device_code", "device");
+            start.set("user_code", "ABCD-1234");
+            boundary.deliverAuthStartReply(HttpReply { 200, start, true });
+            ui::refreshEditor(editor);
+            check(ui::editorControlText(editor, "trial-gate-body").find("ABCD-1234") != std::string::npos,
+                  "the gate shows the link code");
+            check(ui::editorControlText(editor, "trial-gate-sign-in") == "CANCEL LINK", "the gate can cancel the link");
+
+            // Signed in without access: the gate leads to the key field and
+            // never signs the user out.
+            auto approved = Json::object();
+            approved.set("status", "approved");
+            approved.set("token", "test-token");
+            boundary.deliverAuthPollReply(HttpReply { 200, approved, true });
+            ui::refreshEditor(editor);
+            check(ui::editorControlText(editor, "trial-gate-sign-in") == "ENTER LICENCE KEY",
+                  "signed in: the gate offers the licence key");
+            check(ui::clickEditorControl(editor, "trial-gate-sign-in"), "ENTER LICENCE KEY clickable");
+            check(boundary.storeToken() == "test-token", "the gate's button does not sign out");
+            check(ui::isEditorControlVisible(editor, "license-key-editor")
+                      && ui::isEditorControlVisible(editor, "sign-out"),
+                  "ENTER LICENCE KEY opens INFO");
+
+            ui::detachEditorView(editor);
+        }
+
+        // ---- 0.6.2: every setting the user changes is reported to the host ------
+        {
+            TestHost host(true);
+            NSView* editor = openEditor(host, storage);
+            ui::refreshEditor(editor);
+            host.settingsChanges = 0;
+            const auto reported = [&host](const std::string& what, bool changed, int expected = 1)
+            {
+                check(changed && host.settingsChanges == expected,
+                      what + ": reported " + std::to_string(host.settingsChanges) + " time(s)");
+                host.settingsChanges = 0;
+            };
+            for (const char* id : { "preset-next", "octave-up", "octave-down", "transpose-lowest", "chord-notes-3",
+                                    "follow-host-record", "internal-audio-toggle" })
+                reported(id, ui::clickEditorControl(editor, id));
+            reported("key", ui::selectEditorItem(editor, "key-selector", 4));
+            reported("scale", ui::selectEditorItem(editor, "scale-selector", 3));
+            reported("pack preset", ui::selectEditorItem(editor, "chord-selector",
+                                                         ui::editorItemIds(editor, "chord-selector").back()));
+            reported("velocity mode", ui::selectEditorItem(editor, "velocity-mode-selector", 3));
+            reported("fixed velocity", ui::setEditorSliderValue(editor, "fixed-velocity-slider", 77));
+            reported("quantize", ui::selectEditorItem(editor, "record-quantize-selector", 6));
+            reported("internal sound", ui::selectEditorItem(editor, "internal-sound-selector", 2));
+            reported("the same choice again", ui::clickEditorControl(editor, "transpose-lowest"), 0);
+            // Loading a state, arming the recorder and changing pages are not
+            // changes the user has to save.
+            const auto fresh = ChordEngineAudioProcessor(true).getStateInformation();
+            host.processor().setStateInformation(fresh.data(), fresh.size());
+            ui::refreshEditor(editor);
+            reported("a loaded state", true, 0);
+            reported("record arm", ui::clickEditorControl(editor, "recorder-action"), 0);
+            reported("INFO", ui::clickEditorControl(editor, "info-button"), 0);
+            ui::detachEditorView(editor);
+        }
+
+        // ---- 0.6.2: a take that reaches the length limit is kept -----------------
+        {
+            TestHost host(false);
+            NSView* editor = openEditor(host, storage);
+            auto& processor = host.processor();
+            check(ui::clickEditorControl(editor, "recorder-action"), "arm a long take");
+            for (int chord = 0; chord < 10000 && !processor.isRecorderOverflowed(); ++chord)
+            {
+                runBlock(processor, { MidiEvent::noteOn(0, 1, 60, 100) });
+                runBlock(processor, { MidiEvent::noteOff(0, 1, 60) });
+            }
+            ui::refreshEditor(editor);
+            check(ui::editorControlText(editor, "recorder-count") == "LENGTH LIMIT REACHED", "the limit is shown");
+            check(ui::clickEditorControl(editor, "recorder-action"), "STOP TAKE");
+            ui::refreshEditor(editor);
+            check(ui::isEditorControlVisible(editor, "recorder-take-1"), "the long take is there to drag");
+            check(ui::editorControlText(editor, "recorder-count") == "TAKE STORED - LIMIT REACHED",
+                  "the panel says why it ends early");
             ui::detachEditorView(editor);
         }
 

@@ -34,10 +34,11 @@ public:
                         Callback callback) override;
 
 private:
-    void post(const platform::Json& body, Callback callback);
+    void post(const platform::Json& body, Callback callback, bool finishWhenClosing = false);
 
     // One background worker; destroying the service drops queued requests
-    // and waits up to 3 s for the one in flight (as before).
+    // and stops the one in flight. Only a sign-out or a licence activation,
+    // which the user just asked for, gets up to 3 s to reach the server.
     platform::WorkerQueue worker_ { 3000 };
 };
 } // namespace chordengine::licensing

@@ -144,7 +144,10 @@ int main()
         midi.add(MidiEvent::make(42, 0xC0, 5, 0, 2));        // program change
         midi.add(MidiEvent::make(43, 0xF2, 1, 0));           // passed through
         midi.add(MidiEvent::noteOff(blockSize - 1, 1, 48 + round % 30));
-        processor.processBlock(audio.block(), midi, transport);
+        if (round % 32 >= 28)
+            processor.processBlockBypassed(audio.block(), midi);
+        else
+            processor.processBlock(audio.block(), midi, transport);
         probe.arm(0);
         ++blocks;
     }

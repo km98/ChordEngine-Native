@@ -1,0 +1,73 @@
+#pragma once
+// HttpWinTests only: the part of WinHTTP that Source/Platform/HttpWin.cpp uses,
+// with the values of the Windows SDK.
+#include <windows.h>
+
+using HINTERNET = void*;
+using INTERNET_PORT = std::uint16_t;
+using INTERNET_SCHEME = int;
+using WINHTTP_STATUS_CALLBACK = void (*)(HINTERNET, DWORD_PTR, DWORD, LPVOID, DWORD);
+
+struct URL_COMPONENTS
+{
+    DWORD dwStructSize;
+    INTERNET_SCHEME nScheme;
+    wchar_t* lpszHostName;
+    DWORD dwHostNameLength;
+    INTERNET_PORT nPort;
+    wchar_t* lpszUrlPath;
+    DWORD dwUrlPathLength;
+    wchar_t* lpszExtraInfo;
+    DWORD dwExtraInfoLength;
+};
+struct WINHTTP_ASYNC_RESULT
+{
+    DWORD_PTR dwResult;
+    DWORD dwError;
+};
+
+#define INTERNET_SCHEME_HTTPS 2
+#define WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY 4
+#define WINHTTP_NO_PROXY_NAME nullptr
+#define WINHTTP_NO_PROXY_BYPASS nullptr
+#define WINHTTP_NO_REFERER nullptr
+#define WINHTTP_DEFAULT_ACCEPT_TYPES nullptr
+#define WINHTTP_NO_ADDITIONAL_HEADERS nullptr
+#define WINHTTP_HEADER_NAME_BY_INDEX nullptr
+#define WINHTTP_NO_HEADER_INDEX nullptr
+#define WINHTTP_FLAG_ASYNC 0x10000000u
+#define WINHTTP_FLAG_SECURE 0x00800000u
+#define WINHTTP_OPTION_CONTEXT_VALUE 45u
+#define WINHTTP_OPTION_REDIRECT_POLICY 88u
+#define WINHTTP_OPTION_MAX_HTTP_AUTOMATIC_REDIRECTS 89u
+#define WINHTTP_OPTION_REDIRECT_POLICY_NEVER 0u
+#define WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP 1u
+#define WINHTTP_QUERY_STATUS_CODE 19u
+#define WINHTTP_QUERY_FLAG_NUMBER 0x20000000u
+#define ERROR_WINHTTP_TIMEOUT 12002u
+#define ERROR_WINHTTP_OPERATION_CANCELLED 12017u
+#define ERROR_WINHTTP_CANNOT_CONNECT 12029u
+#define WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING 0x00000800u
+#define WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE 0x00020000u
+#define WINHTTP_CALLBACK_STATUS_DATA_AVAILABLE 0x00040000u
+#define WINHTTP_CALLBACK_STATUS_READ_COMPLETE 0x00080000u
+#define WINHTTP_CALLBACK_STATUS_REQUEST_ERROR 0x00200000u
+#define WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE 0x00400000u
+#define WINHTTP_CALLBACK_FLAG_HANDLES 0x00000C00u
+#define WINHTTP_CALLBACK_FLAG_ALL_COMPLETIONS 0x007E0000u
+#define WINHTTP_INVALID_STATUS_CALLBACK (reinterpret_cast<WINHTTP_STATUS_CALLBACK>(-1))
+
+BOOL WinHttpCrackUrl(const wchar_t*, DWORD, DWORD, URL_COMPONENTS*);
+HINTERNET WinHttpOpen(const wchar_t*, DWORD, const wchar_t*, const wchar_t*, DWORD);
+BOOL WinHttpSetTimeouts(HINTERNET, int, int, int, int);
+HINTERNET WinHttpConnect(HINTERNET, const wchar_t*, INTERNET_PORT, DWORD);
+HINTERNET WinHttpOpenRequest(HINTERNET, const wchar_t*, const wchar_t*, const wchar_t*, const wchar_t*,
+                             const wchar_t**, DWORD);
+BOOL WinHttpSetOption(HINTERNET, DWORD, LPVOID, DWORD);
+WINHTTP_STATUS_CALLBACK WinHttpSetStatusCallback(HINTERNET, WINHTTP_STATUS_CALLBACK, DWORD, DWORD_PTR);
+BOOL WinHttpSendRequest(HINTERNET, const wchar_t*, DWORD, LPVOID, DWORD, DWORD, DWORD_PTR);
+BOOL WinHttpReceiveResponse(HINTERNET, LPVOID);
+BOOL WinHttpQueryHeaders(HINTERNET, DWORD, const wchar_t*, LPVOID, DWORD*, DWORD*);
+BOOL WinHttpQueryDataAvailable(HINTERNET, DWORD*);
+BOOL WinHttpReadData(HINTERNET, LPVOID, DWORD, DWORD*);
+BOOL WinHttpCloseHandle(HINTERNET);

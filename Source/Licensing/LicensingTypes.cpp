@@ -203,14 +203,19 @@ std::uint32_t updateStatusColour(const Snapshot& snapshot) noexcept
 
 std::string expiryModalBody(const Snapshot& snapshot)
 {
+    // While linking, the screen shows the code to enter on the web page.
+    if (snapshot.phase == Phase::linking && !snapshot.message.empty())
+        return snapshot.message;
     auto body = std::string("Your 30-minute ChordEngine trial has ended.");
     if (isSignedIn(snapshot))
         body += " Music-Prod+ unlocks unlimited access, or activate your ChordEngine"
                 " licence key on the INFO page. Open Music-Prod Studio or "
                 "music-prod.com to upgrade.";
+    else if (!snapshot.message.empty())
+        body += " " + snapshot.message; // why the last sign-in ended
     else
-        body += " Open Music-Prod Studio to sign in or to activate a ChordEngine licence"
-                " key, or upgrade to Music-Prod+ for unlimited access.";
+        body += " Sign in to use your Music-Prod+ membership, or to activate a"
+                " ChordEngine licence key on the INFO page.";
     return body;
 }
 } // namespace chordengine::licensing

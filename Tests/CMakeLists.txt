@@ -38,8 +38,9 @@ chordengine_test(ChordEngineInternalSynthTests SOURCES InternalSynthTests.cpp LI
 if(APPLE)
     add_executable(ChordEngineAUProbe AUProbe.mm)
     target_compile_options(ChordEngineAUProbe PRIVATE -fobjc-arc)
+    target_include_directories(ChordEngineAUProbe PRIVATE ${CMAKE_SOURCE_DIR}/Source)
     target_link_libraries(ChordEngineAUProbe PRIVATE "-framework AudioToolbox" "-framework AudioUnit"
-                                                     "-framework CoreMIDI" "-framework Foundation")
+                                                     "-framework CoreMIDI" "-framework Foundation" "-framework AppKit")
 endif()
 
 # The Windows editor: the controller and the Direct2D window driven through
@@ -52,14 +53,30 @@ if(WIN32)
         DEFINITIONS CHORDENGINE_RESOURCE_DIR="${CMAKE_SOURCE_DIR}/Resources" ${CHORDENGINE_VERSION_DEFINITIONS})
     add_executable(ChordEngineVST3EditorSmoke VST3EditorSmokeWin.cpp)
     target_link_libraries(ChordEngineVST3EditorSmoke PRIVATE ChordEngineVST3SDK user32 ole32)
+    target_include_directories(ChordEngineVST3EditorSmoke PRIVATE ${CMAKE_SOURCE_DIR}/Source)
     add_dependencies(ChordEngineVST3EditorSmoke ChordEngineVST3)
     add_test(NAME ChordEngineVST3EditorSmoke COMMAND ChordEngineVST3EditorSmoke $<TARGET_FILE:ChordEngineVST3>)
     set_tests_properties(ChordEngineVST3EditorSmoke PROPERTIES SKIP_RETURN_CODE 77)
+    add_executable(ChordEngineEditorUnloadTest EditorUnloadTestWin.cpp)
+    target_link_libraries(ChordEngineEditorUnloadTest PRIVATE ChordEngineVST3SDK user32 gdi32 ole32)
+    add_dependencies(ChordEngineEditorUnloadTest ChordEngineVST3)
+    add_test(NAME ChordEngineEditorUnloadTest COMMAND ChordEngineEditorUnloadTest $<TARGET_FILE:ChordEngineVST3>)
+    set_tests_properties(ChordEngineEditorUnloadTest PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 
 # The editor's tests and snapshot tool (Source/UI) live in their own file.
 if(APPLE AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/EditorTests.mm AND EXISTS ${CMAKE_SOURCE_DIR}/Tools/EditorSnapshot.mm)
     include(${CMAKE_CURRENT_SOURCE_DIR}/EditorTests.cmake OPTIONAL)
+endif()
+chordengine_test(ChordEngineWorkerQueueTests SOURCES WorkerQueueTests.cpp LIBRARIES ChordEnginePlatform)
+if(WIN32)
+    target_link_libraries(ChordEngineWorkerQueueTests PRIVATE ws2_32)
+endif()
+# The Windows request code against a stand-in for WinHTTP (FakeWinHttp/).
+if(APPLE)
+    chordengine_test(ChordEngineHttpWinTests SOURCES HttpWinTests.cpp LIBRARIES ChordEnginePlatform)
+    target_include_directories(ChordEngineHttpWinTests PRIVATE FakeWinHttp)
+    target_compile_options(ChordEngineHttpWinTests PRIVATE -Wno-unknown-pragmas)
 endif()
 chordengine_test(ChordEngineStateTests SOURCES StateTests.cpp LIBRARIES ChordEngineProcessorIsolated)
 chordengine_test(ChordEngineLicensingRuntimeTests SOURCES LicensingRuntimeTests.cpp LIBRARIES ChordEngineServices)
@@ -124,7 +141,8 @@ if(APPLE)
              COMMAND ChordEngineAUProbe --validate $<TARGET_BUNDLE_DIR:ChordEngineInstrumentAU>
                      --fixture ${CHORDENGINE_TEST_DIR}/Fixtures/State051/au-instrument-custom.aupreset
                      --expect [=[keyIndex="3"]=] --expect [=[internalSound="bass"]=] --expect [=[followHostRecord="on"]=]
-                     --fixture ${CHORDENGINE_TEST_DIR}/Fixtures/State051/au-instrument-default.aupreset)
+                     --fixture ${CHORDENGINE_TEST_DIR}/Fixtures/State051/au-instrument-default.aupreset
+                     --expect [=[internalAudio="on"]=])
     set_tests_properties(ChordEngineAUValidateMidiFx ChordEngineAUValidateInstrument PROPERTIES
         ENVIRONMENT "CFFIXED_USER_HOME=${CMAKE_BINARY_DIR}/TestHome/au")
 
@@ -141,10 +159,11 @@ if(APPLE)
             ${S}/pluginterfaces/base/ustring.cpp ${S}/base/source/fobject.cpp ${S}/base/source/baseiids.cpp
             ${S}/base/source/fdebug.cpp ${S}/base/source/updatehandler.cpp ${S}/base/source/fstring.cpp
             ${S}/base/thread/source/flock.cpp)
-        target_include_directories(ChordEngineVST3HostTest PRIVATE ${S})
+        target_include_directories(ChordEngineVST3HostTest PRIVATE ${S} ${CMAKE_SOURCE_DIR}/Source)
         target_compile_definitions(ChordEngineVST3HostTest PRIVATE RELEASE=1 ${CHORDENGINE_VERSION_DEFINITIONS})
         target_compile_options(ChordEngineVST3HostTest PRIVATE -fobjc-arc -w)
-        target_link_libraries(ChordEngineVST3HostTest PRIVATE "-framework Foundation" "-framework CoreFoundation")
+        target_link_libraries(ChordEngineVST3HostTest PRIVATE "-framework Foundation" "-framework CoreFoundation"
+                                                              "-framework AppKit")
         set_source_files_properties(VST3HostTest.mm PROPERTIES COMPILE_OPTIONS -fobjc-arc)
         add_test(NAME ChordEngineVST3HostTest
                  COMMAND ChordEngineVST3HostTest $<TARGET_BUNDLE_DIR:ChordEngineVST3> ${CHORDENGINE_TEST_DIR}/Fixtures)
@@ -169,4 +188,7 @@ if(APPLE)
              COMMAND ${CMAKE_SOURCE_DIR}/Tools/CheckBundles.sh ${CHORDENGINE_VERSION}
                      $<TARGET_BUNDLE_DIR:ChordEngineAU> $<TARGET_BUNDLE_DIR:ChordEngineInstrumentAU>
                      $<TARGET_BUNDLE_DIR:ChordEngineVST3>)
+    add_test(NAME ChordEngineInstallerScript
+             COMMAND ${CHORDENGINE_TEST_DIR}/InstallerScriptTests.sh
+                     ${CMAKE_SOURCE_DIR}/Tools/Mac/installer-scripts/postinstall ${CMAKE_BINARY_DIR}/InstallerScriptTest)
 endif()

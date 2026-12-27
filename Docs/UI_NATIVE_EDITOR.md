@@ -48,7 +48,7 @@ the VST3 (and two versions) can share one host process.
   & feedback.
 - PACKS: catalog (fetched the first time the page opens), sign-in, refresh,
   per-pack actions (download / update / sign in / Music-Prod+ / built in).
-- Expiry gate: replaces every page while an unlicensed trial has run out.
+- Expiry gate: replaces CHORD and PACKS while an unlicensed trial has run out. INFO stays open, because the licence key is entered there.
 - The licensing state is the processor's (`processor().licensing()`); opening
   the editor calls `editorOpened()`.
 - Scaling: the whole design scales with the view between 640 x 520 and

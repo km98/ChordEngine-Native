@@ -60,6 +60,13 @@ void LicensingRuntime::tick(double deltaMs, std::int64_t nowMs)
     if (activitySource_ && activitySource_())
         boundary_.notePlaybackStarted();
 
+    sinceFileCheckMs_ += deltaMs;
+    if (sinceFileCheckMs_ >= fileCheckIntervalMs)
+    {
+        sinceFileCheckMs_ = 0.0;
+        boundary_.reloadIfChangedOnDisk(nowMs);
+    }
+
     if (recheckRequested_.exchange(false, std::memory_order_acq_rel)
         && (lastRecheckMs_ == 0 || static_cast<double>(nowMs - lastRecheckMs_) >= recheckIntervalMs
             || nowMs < lastRecheckMs_))

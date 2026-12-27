@@ -13,6 +13,7 @@
 #include <array>
 #include <cmath>
 #include <mutex>
+#include <optional>
 #include <unordered_map>
 
 #pragma comment(lib, "d2d1.lib")
@@ -54,29 +55,85 @@ HMODULE thisModule()
     return module;
 }
 
+// ----------------------------------------------------------------- shared by all editors
+// Released with the last editor (releaseShared), never by a static destructor:
+// those run inside DllMain while the host unloads the module. Direct2D's
+// factory calls DXGI when it goes, and DXGI refuses to be called from there:
+// it raises exception 0x87a (DXGI_ERROR_INVALID_CALL), which ended FL Studio at
+// exit once an editor had been shown (0.6.2). Only a plain pointer is left in
+// the module's data. Used on the UI thread.
+namespace
+{
+struct FaceInfo
+{
+    ComPtr<IDWriteFontCollection> collection; // null = the system collection
+    std::wstring family;
+    DWRITE_FONT_WEIGHT weight = DWRITE_FONT_WEIGHT_NORMAL;
+    DWRITE_FONT_STYLE style = DWRITE_FONT_STYLE_NORMAL;
+    DWRITE_FONT_STRETCH stretch = DWRITE_FONT_STRETCH_NORMAL;
+    float heightPerEm = 1.2f;  // (ascent + descent) / em
+    float ascentPerEm = 0.95f;
+    float descentPerEm = 0.25f;
+};
+
+// Text layouts are measured many times per paint (fitting tries widths), so
+// they are kept, keyed by face, size, tracking and text.
+struct LayoutEntry
+{
+    ComPtr<IDWriteTextLayout> layout;
+    float width = 0.0f;
+    float baseline = 0.0f;
+    Rect ink {};
+};
+
+struct Shared
+{
+    std::optional<ComPtr<ID2D1Factory>> d2d; // set: asked for (null when Windows has none)
+    std::optional<ComPtr<IDWriteFactory>> dwrite;
+    std::optional<std::array<FaceInfo, 6>> faces;
+    std::map<std::pair<int, int>, ComPtr<IDWriteTextFormat>> formats;
+    std::unordered_map<std::string, LayoutEntry> layouts;
+};
+
+Shared* sharedObjects = nullptr;
+
+Shared& shared()
+{
+    if (sharedObjects == nullptr)
+        sharedObjects = new Shared();
+    return *sharedObjects;
+}
+} // namespace
+
+void releaseShared()
+{
+    delete sharedObjects;
+    sharedObjects = nullptr;
+}
+
 ID2D1Factory* d2dFactory()
 {
-    static ComPtr<ID2D1Factory> factory = []
+    auto& factory = shared().d2d;
+    if (!factory)
     {
-        ComPtr<ID2D1Factory> created;
+        factory.emplace();
         D2D1_FACTORY_OPTIONS options {};
         D2D1CreateFactory(D2D1_FACTORY_TYPE_MULTI_THREADED, __uuidof(ID2D1Factory), &options,
-                          reinterpret_cast<void**>(created.GetAddressOf()));
-        return created;
-    }();
-    return factory.Get();
+                          reinterpret_cast<void**>(factory->GetAddressOf()));
+    }
+    return factory->Get();
 }
 
 IDWriteFactory* dwriteFactory()
 {
-    static ComPtr<IDWriteFactory> factory = []
+    auto& factory = shared().dwrite;
+    if (!factory)
     {
-        ComPtr<IDWriteFactory> created;
+        factory.emplace();
         DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
-                            reinterpret_cast<IUnknown**>(created.GetAddressOf()));
-        return created;
-    }();
-    return factory.Get();
+                            reinterpret_cast<IUnknown**>(factory->GetAddressOf()));
+    }
+    return factory->Get();
 }
 
 // ----------------------------------------------------------------- files
@@ -109,18 +166,6 @@ std::filesystem::path resourceFile(const std::string& name)
 // ----------------------------------------------------------------- faces
 namespace
 {
-struct FaceInfo
-{
-    ComPtr<IDWriteFontCollection> collection; // null = the system collection
-    std::wstring family;
-    DWRITE_FONT_WEIGHT weight = DWRITE_FONT_WEIGHT_NORMAL;
-    DWRITE_FONT_STYLE style = DWRITE_FONT_STYLE_NORMAL;
-    DWRITE_FONT_STRETCH stretch = DWRITE_FONT_STRETCH_NORMAL;
-    float heightPerEm = 1.2f;  // (ascent + descent) / em
-    float ascentPerEm = 0.95f;
-    float descentPerEm = 0.25f;
-};
-
 void readMetrics(IDWriteFont* font, FaceInfo& info)
 {
     DWRITE_FONT_METRICS metrics {};
@@ -201,10 +246,10 @@ bool fromSystem(std::initializer_list<const wchar_t*> families, DWRITE_FONT_WEIG
 
 const FaceInfo& faceInfo(Face face)
 {
-    static std::array<FaceInfo, 6> faces;
-    static std::once_flag once;
-    std::call_once(once, []
+    auto& loaded = shared().faces;
+    if (!loaded)
     {
+        auto& faces = loaded.emplace();
         const auto load = [](FaceInfo& info, const char* file, std::initializer_list<const wchar_t*> fallback,
                              DWRITE_FONT_WEIGHT weight, DWRITE_FONT_STYLE style)
         {
@@ -231,24 +276,14 @@ const FaceInfo& faceInfo(Face face)
              DWRITE_FONT_STYLE_NORMAL);
         load(faces[5], nullptr, { L"Consolas", L"Cascadia Mono", L"Courier New" }, DWRITE_FONT_WEIGHT_NORMAL,
              DWRITE_FONT_STYLE_NORMAL);
-    });
-    return faces[static_cast<std::size_t>(face)];
+    }
+    return (*loaded)[static_cast<std::size_t>(face)];
 }
-
-// Text layouts are measured many times per paint (fitting tries widths), so
-// they are kept, keyed by face, size, tracking and text.
-struct LayoutEntry
-{
-    ComPtr<IDWriteTextLayout> layout;
-    float width = 0.0f;
-    float baseline = 0.0f;
-    Rect ink {};
-};
 
 const LayoutEntry* textLayout(const Font& font, const std::string& value)
 {
-    static std::unordered_map<std::string, LayoutEntry> cache;
-    static std::map<std::pair<int, int>, ComPtr<IDWriteTextFormat>> formats;
+    auto& cache = shared().layouts;
+    auto& formats = shared().formats;
     const float em = fontEmSize(font);
     const int emKey = static_cast<int>(std::lround(em * 100.0f));
     std::string key;

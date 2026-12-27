@@ -1,0 +1,104 @@
+#!/bin/bash
+# ChordEngine installer, after the payload is in place (runs as root).
+#
+# ChordEngine lives in ONE place: /Library/Audio/Plug-Ins (every user, every
+# DAW), as the three bundles this package installed. Any other copy in a
+# plug-in folder - in a user's own ~/Library/Audio/Plug-Ins, or in the system
+# folders under another name - is the same Audio Unit or VST3 twice: Logic Pro
+# hides an instrument it finds twice, and other DAWs may load the old one.
+# Such copies are MOVED out of the plug-in folders, never deleted:
+#
+#   a user's copies    ->  ~/Library/Application Support/Music-Prod/Old plug-ins/
+#   the system's       ->  /Library/Application Support/Music-Prod/Old plug-ins/
+#
+# as "ChordEngine Instrument (old, 20261227-101500).component". Only bundles
+# with one of ChordEngine's own identifiers are touched, whatever their name.
+# Then the Audio Unit registry is refreshed, as VYRE's installer does.
+#
+# Safety (this runs as root inside folders users control): no path component
+# from the home folder down to the bundle, and none of the backup path, may be
+# a symbolic link; an existing backup is never overwritten; when anything is
+# not as expected the copy stays where it is and the installation still succeeds.
+
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+ROOT="${CHORDENGINE_TEST_ROOT:-}"      # a test folder instead of / (Tests/InstallerScriptTests.sh only)
+
+no_links() {   # <base> <path below it>: 0 when neither the base nor anything from it down to the path is a link
+    local base="$1" p="$2"   # base "" is the start disk
+    [ -L "$base" ] && return 1
+    while [ "$p" != "${base:-/}" ]; do
+        case "$p" in "$base"/*) ;; *) return 1 ;; esac
+        [ -L "$p" ] && return 1
+        p=$(dirname "$p")
+    done
+    return 0
+}
+
+is_chordengine() {   # <bundle>: 0.6's identifiers and the ones up to 0.5.1
+    [ -d "$1" ] && [ ! -L "$1" ] && [ ! -L "$1/Contents" ] && [ -f "$1/Contents/Info.plist" ] && [ ! -L "$1/Contents/Info.plist" ] || return 1
+    case "$(plutil -extract CFBundleIdentifier raw "$1/Contents/Info.plist" 2>/dev/null)" in
+        com.musicprod.chordengine.au | com.musicprod.chordengine.instrument.au | com.musicprod.chordengine.vst3) return 0 ;;
+        com.musicprod.chordengine | com.musicprod.chordengine.instrument | com.musicprod.chordenginefl) return 0 ;;
+    esac
+    return 1
+}
+
+make_backup_folder() {   # <base> <owner, or "" for root>: creates what is missing below <base>, prints the folder
+    local d="$1" part
+    for part in Library "Application Support" Music-Prod "Old plug-ins"; do
+        d="$d/$part"
+        [ -L "$d" ] && return 1
+        if [ ! -e "$d" ]; then
+            mkdir -m 755 "$d" || return 1
+            [ -z "$2" ] || chown -h "$2" "$d" || return 1
+        fi
+        [ -d "$d" ] || return 1
+    done
+    printf '%s\n' "$d"
+}
+
+move_away() {   # <base> <owner> <bundle>
+    local base="$1" owner="$2" b="$3" folder name stamp dest n=1
+    no_links "$base" "$b" && is_chordengine "$b" || return 0
+    folder=$(make_backup_folder "$base" "$owner") || { echo "ChordEngine: no backup folder, left in place: $b"; return 0; }
+    name=$(basename "$b"); stamp=$(date +%Y%m%d-%H%M%S)
+    dest="$folder/${name%.*} (old, $stamp).${name##*.}"
+    while [ -e "$dest" ] || [ -L "$dest" ]; do
+        n=$((n + 1)); [ $n -le 99 ] || return 0
+        dest="$folder/${name%.*} (old, $stamp, $n).${name##*.}"
+    done
+    if mv -n "$b" "$dest" && [ ! -e "$b" ]; then echo "ChordEngine: moved an older copy from $b to $dest"
+    else echo "ChordEngine: could not move $b"; fi
+    return 0
+}
+
+sweep() {   # <base> <owner>: the plug-in folders of one base, and one folder level below them
+    local base="$1" owner="$2" plugins="$1/Library/Audio/Plug-Ins" b
+    shopt -s nullglob
+    for b in "$plugins"/Components/*.component "$plugins"/Components/*/*.component "$plugins"/VST3/*.vst3 "$plugins"/VST3/*/*.vst3; do
+        case "$b" in *.component/* | *.vst3/*) continue ;; esac      # inside another bundle
+        if [ "$base" = "$ROOT" ]; then
+            case "$b" in "$plugins/Components/ChordEngine.component" | "$plugins/Components/ChordEngine Instrument.component" \
+                | "$plugins/VST3/ChordEngine.vst3") continue ;; esac  # the ones just installed
+        fi
+        move_away "$base" "$owner" "$b"
+    done
+}
+
+# Only when the new plug-ins really are in place: never leave a user without ChordEngine.
+P="$ROOT/Library/Audio/Plug-Ins"
+for b in "$P/Components/ChordEngine.component" "$P/Components/ChordEngine Instrument.component" "$P/VST3/ChordEngine.vst3"; do
+    is_chordengine "$b" || { echo "ChordEngine: $b is missing, older copies stay"; exit 0; }
+done
+
+sweep "$ROOT" ""
+for home in "$ROOT"/Users/*; do
+    [ -d "$home" ] && [ ! -L "$home" ] || continue
+    user=$(stat -f %Su "$home")
+    [ -n "$user" ] && [ "$user" != root ] || continue   # /Users/Shared and other folders no user owns
+    sweep "$home" "$user"
+done
+
+# The Audio Unit registry caches components per user: restart it so the change is seen.
+[ -n "$ROOT" ] || killall -9 AudioComponentRegistrar 2>/dev/null || true
+exit 0

@@ -148,11 +148,22 @@ void LicensingModel::loadToken(const std::string& token, const std::string& user
     snapshot_.cached = cached;
     snapshot_.verifiedAtMs = verifiedAtMs;
 
+    // A message about the account that was here before no longer applies.
+    snapshot_.message.clear();
+
     // A persisted token makes the session signed in; the first entitlement
     // check either confirms it or clears it through handle401().
     snapshot_.phase = !token.empty() ? Phase::signedIn : Phase::signedOut;
     primed_ = false;
     persistenceDirty_ = false;
+}
+
+void LicensingModel::adoptVerifiedAnswer(const std::string& user, const CachedEntitlement& cached,
+                                         std::int64_t verifiedAtMs)
+{
+    snapshot_.user = user;
+    snapshot_.cached = cached;
+    snapshot_.verifiedAtMs = verifiedAtMs;
 }
 
 bool LicensingModel::consumePersistenceDirty() noexcept

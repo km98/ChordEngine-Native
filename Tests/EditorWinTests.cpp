@@ -73,6 +73,7 @@ public:
     }
     ChordEngineAudioProcessor& processor() override { return *processor_; }
     bool requestEditorSize(int, int) override { return false; }
+    int smallestEditorWidth() const override { return 480; }
     std::unique_ptr<ChordEngineAudioProcessor> processor_;
 };
 
@@ -230,7 +231,30 @@ int main(int argc, char** argv)
         fs::create_directories(snapshotDir);
 
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-    chordengine::platform::initialiseMainThread();
+    // The main-thread dispatcher can be taken down and set up again, as when a
+    // host unloads the plug-in and loads it once more (0.6.2).
+    {
+        using namespace chordengine::platform;
+        int ran = 0;
+        initialiseMainThread();
+        callOnMainThread([&ran] { ++ran; });
+        runMainLoopFor(50);
+        check(ran == 1, "dispatcher: a job runs");
+        {
+            RepeatingTimer timer;
+            timer.start(10, [&ran] { ++ran; });
+            releaseMainThread();
+            runMainLoopFor(100);
+            check(ran > 1, "dispatcher: stays while a timer runs");
+        }
+        releaseMainThread();
+        const int before = ran;
+        callOnMainThread([&ran] { ++ran; });
+        check(ran == before, "dispatcher: released; a new job waits");
+        initialiseMainThread();
+        runMainLoopFor(50);
+        check(ran == before + 1, "dispatcher: set up again, the waiting job runs");
+    }
     const auto storage = chordengine::platform::temporaryDirectory()
         / ("ChordEngineEditorWinTests-" + chordengine::platform::randomHex(6));
     fs::create_directories(storage);
@@ -280,6 +304,33 @@ int main(int argc, char** argv)
         check(controller.piano().heldNote() == 62, "piano: sliding to D4 plays D4");
         SendMessageW(window, WM_LBUTTONUP, 0, at);
         check(controller.piano().heldNote() < 0, "piano: releasing the mouse releases the key");
+        // Another window takes the mouse while a key is down (0.6.2).
+        runBlock(processor);
+        SendMessageW(window, WM_LBUTTONDOWN, MK_LBUTTON, at);
+        check(controller.piano().heldNote() == 60 && count(runBlock(processor), true) == 4, "piano: C4 is held");
+        ReleaseCapture();
+        SendMessageW(window, WM_CAPTURECHANGED, 0, reinterpret_cast<LPARAM>(parent)); // a hidden test window may get none
+        check(controller.piano().heldNote() < 0 && count(runBlock(processor), false) == 4,
+              "piano: losing the mouse releases the key and its chord");
+        // The button-up never came at all: the next press ends the old one.
+        SendMessageW(window, WM_LBUTTONDOWN, MK_LBUTTON, at);
+        runBlock(processor);
+        SendMessageW(window, WM_LBUTTONDOWN, MK_LBUTTON, at);
+        check(controller.piano().heldNote() == 60, "piano: a second press plays again");
+        SendMessageW(window, WM_LBUTTONUP, 0, at);
+        check(controller.piano().heldNote() < 0, "piano: and ends");
+        runBlock(processor);
+        {
+            // A button whose press is cancelled is not clicked.
+            const auto presetBefore = processor.configurationSnapshot().preset;
+            const auto next = centreOf(controller, "preset-next");
+            const LPARAM onNext = MAKELPARAM(static_cast<int>(next.x * scale), static_cast<int>(next.y * scale));
+            SendMessageW(window, WM_LBUTTONDOWN, MK_LBUTTON, onNext);
+            ReleaseCapture();
+            SendMessageW(window, WM_CAPTURECHANGED, 0, reinterpret_cast<LPARAM>(parent));
+            SendMessageW(window, WM_LBUTTONUP, 0, onNext);
+            check(processor.configurationSnapshot().preset == presetBefore, "a cancelled press clicks nothing");
+        }
         runBlock(processor);
         runBlock(processor);
         check(controller.pressPiano(controller.pianoKeyCentre(61)) == 61, "piano: black keys are hit first");
@@ -447,7 +498,7 @@ int main(int argc, char** argv)
         check(controller.isControlVisible("piano-display"), "CHORD (clicked)");
 
         // Sizes: the host resizes the window; the design scales with the aspect kept.
-        for (const int width : { 640, 800, 1280 })
+        for (const int width : { 480, 584, 640, 800, 1280 })
         {
             const int height = static_cast<int>(std::lround(width * 800.0 / 800.0));
             ui::setWinEditorPixelSize(editor, width, height);
@@ -511,6 +562,8 @@ int main(int argc, char** argv)
 
         snapshot(editor, 800, 800, "");
         snapshot(editor, 640, 640, "");
+        snapshot(editor, 584, 584, "");
+        snapshot(editor, 480, 480, "");
         snapshot(editor, 1280, 1280, "");
         runBlock(processor, { MidiEvent::noteOn(0, 1, 60, 100) });
         snapshot(editor, 800, 800, "-live");
@@ -553,6 +606,13 @@ int main(int argc, char** argv)
               "an expired trial shows the gate instead of the page");
         check(controller.controlText("trial-gate-title") == "ACCESS EXPIRED", "gate title");
         snapshot(editor, 800, 800, "-gate");
+        // 0.6.2: INFO stays open behind the gate, for the licence key.
+        check(controller.clickControl("info-button") && controller.isControlVisible("license-key-editor")
+                  && controller.isControlVisible("license-activate") && !controller.isControlVisible("trial-gate-title"),
+              "INFO opens after the trial");
+        check(controller.clickControl("chord-button") && controller.isControlVisible("trial-gate-title")
+                  && !controller.isControlVisible("license-key-editor"),
+              "the gate still covers CHORD");
 
         // The editor is destroyed before the host window (the usual order).
         ui::destroyWinEditor(editor);

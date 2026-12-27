@@ -25,6 +25,7 @@
 #include "AudioUnitSDK/AUPlugInDispatch.h"
 #include "AudioUnitSDK/MusicDeviceBase.h"
 
+#include "MIDI/MidiInputQueue.h"
 #include "Platform/ObjCNames.h"
 #include "PluginProcessor.h"
 #include "UI/EditorHost.h"
@@ -74,7 +75,7 @@ class CHORDENGINE_AU_CLASS final : public ausdk::MusicDeviceBase, public chorden
 {
 public:
     explicit CHORDENGINE_AU_CLASS(AudioComponentInstance instance)
-        : ausdk::MusicDeviceBase(instance, 0, 1), processor_(CHORDENGINE_AU_INSTRUMENT != 0)
+        : ausdk::MusicDeviceBase(instance, 0, 1), processor_(CHORDENGINE_AU_INSTRUMENT != 0, CHORDENGINE_INTERNAL_AUDIO_DEFAULT_ON != 0)
     {
         input_.reserve(ChordEngineAudioProcessor::midiEventCapacity);
     }
@@ -118,12 +119,15 @@ public:
     void Cleanup() override
     {
         processor_.releaseResources();
+        queue_.clear(); // a key pressed before must not start a chord later
         ausdk::MusicDeviceBase::Cleanup();
     }
 
     OSStatus Reset(AudioUnitScope scope, AudioUnitElement element) override
     {
-        queued_.store(0, std::memory_order_release);
+        // Hosts may reset while a key is held, so chords go on until their key
+        // release, which may be waiting in the queue already.
+        queue_.keepOnlyReleases();
         return ausdk::MusicDeviceBase::Reset(scope, element);
     }
 
@@ -154,16 +158,10 @@ public:
     // ---- MIDI in -------------------------------------------------------------
     OSStatus HandleMIDIEvent(UInt8 status, UInt8 channel, UInt8 data1, UInt8 data2, UInt32 frame) override
     {
-        const int write = queued_.load(std::memory_order_relaxed);
-        if (write < static_cast<int>(queue_.size()))
-        {
-            const auto statusByte = static_cast<std::uint8_t>((status & 0xF0) | (channel & 0x0F));
-            const auto type = statusByte & 0xF0;
-            const std::uint8_t length = (type == 0xC0 || type == 0xD0) ? 2 : 3;
-            queue_[static_cast<std::size_t>(write)] = chordengine::midi::MidiEvent::make(
-                static_cast<int>(frame), statusByte, data1, data2, length);
-            queued_.store(write + 1, std::memory_order_release);
-        }
+        const auto statusByte = static_cast<std::uint8_t>((status & 0xF0) | (channel & 0x0F));
+        const auto type = statusByte & 0xF0;
+        const std::uint8_t length = (type == 0xC0 || type == 0xD0) ? 2 : 3;
+        queue_.push(chordengine::midi::MidiEvent::make(static_cast<int>(frame), statusByte, data1, data2, length));
         return noErr;
     }
 
@@ -178,14 +176,11 @@ public:
 
         // MIDI received for this slice, in offset order.
         input_.clear();
-        const int count = queued_.load(std::memory_order_acquire);
-        for (int index = 0; index < count; ++index)
+        queue_.drain([this, frames](chordengine::midi::MidiEvent event)
         {
-            auto event = queue_[static_cast<std::size_t>(index)];
             event.sampleOffset = std::min<int>(event.sampleOffset, static_cast<int>(frames) - 1);
             input_.add(event);
-        }
-        queued_.store(0, std::memory_order_release);
+        });
 
         processor_.processBlock({ channels.data(), channelCount, static_cast<int>(frames) }, input_, readTransport());
         if (CHORDENGINE_AU_INSTRUMENT == 0 || !processor_.internalAudioEnabled())
@@ -350,6 +345,15 @@ public:
     // ---- EditorHost ------------------------------------------------------------------
     ChordEngineAudioProcessor& processor() override { return processor_; }
     bool requestEditorSize(int, int) override { return false; } // AU views resize themselves
+    int smallestEditorWidth() const override
+    {
+        return chordengine::ui::editorSmallestWidthFor(chordengine::ui::openingEditorWidth(nil));
+    }
+    void settingsChanged() override
+    {
+        // The state is new: hosts listening to it know the project changed.
+        PropertyChanged(kAudioUnitProperty_ClassInfo, kAudioUnitScope_Global, 0);
+    }
     std::string hostName() const override
     {
         NSString* name = NSProcessInfo.processInfo.processName;
@@ -439,9 +443,8 @@ private:
     }
 
     ChordEngineAudioProcessor processor_;
-    // MIDI from HandleMIDIEvent (render thread) until the next Render.
-    std::array<chordengine::midi::MidiEvent, 1024> queue_ {};
-    std::atomic<int> queued_ { 0 };
+    // MIDI from HandleMIDIEvent (any thread) until the next Render.
+    chordengine::midi::MidiInputQueue<1024> queue_;
     // The block's events in, replaced by its events out.
     chordengine::midi::MidiEventList input_;
     AUMIDIOutputCallbackStruct midiCallback_ {};
@@ -476,8 +479,11 @@ CHORDENGINE_AU_ENTRY(CHORDENGINE_AU_CLASS)
     UInt32 propertySize = sizeof(host);
     if (AudioUnitGetProperty(unit, kEditorHostProperty, kAudioUnitScope_Global, 0, &host, &propertySize) != noErr || host == nullptr)
         return nil;
-    return chordengine::ui::createEditorView(*static_cast<chordengine::ui::EditorHost*>(host),
-                                             chordengine::ui::editorDesignWidth,
-                                             chordengine::ui::editorDesignHeight);
+    // A new view opens at a size that fits the screen; the DAW sizes its window
+    // around it (and applies a size it saved itself afterwards).
+    int width = 0, height = 0;
+    const int opening = chordengine::ui::openingEditorWidth(nil);
+    chordengine::ui::editorSizeForWidth(opening, width, height, chordengine::ui::editorSmallestWidthFor(opening));
+    return chordengine::ui::createEditorView(*static_cast<chordengine::ui::EditorHost*>(host), width, height);
 }
 @end

@@ -21,8 +21,9 @@ endif()
 # the update client, and the packaging script's default.
 #
 # 0.6.0 is the JUCE-free rebuild (branch juce-free); 0.6.1 adds the update
-# badge and ships the bundled preset packs.
-set(CHORDENGINE_VERSION "0.6.1")
+# badge and ships the bundled preset packs; 0.6.2 is a bug-fix release
+# (Docs/RELEASE_0.6.2.md).
+set(CHORDENGINE_VERSION "0.6.2")
 # A release build for one platform may carry its own number (e.g. the Windows
 # installer is numbered after the current Mac release). Unset, nothing changes.
 if(DEFINED CHORDENGINE_VERSION_OVERRIDE AND NOT CHORDENGINE_VERSION_OVERRIDE STREQUAL "")
@@ -75,6 +76,10 @@ else()
     set(CHORDENGINE_WARNINGS -Wall -Wextra)
 endif()
 
+# Windows: the C++ runtime is built in (every target, the VST 3 SDK too), so the
+# plug-in loads on a PC without the Visual C++ redistributable.
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+
 # --- the platform layer (no third-party code) --------------------------------------
 add_library(ChordEnginePlatform STATIC
     Source/Platform/Json.cpp
@@ -88,7 +93,8 @@ if(APPLE)
         "-framework Foundation" "-framework AppKit" "-framework Security")
     set(CHORDENGINE_PLATFORM_APPLE ${CMAKE_CURRENT_SOURCE_DIR}/Source/Platform/PlatformApple.mm)
 elseif(WIN32)
-    set(CHORDENGINE_PLATFORM_WIN ${CMAKE_CURRENT_SOURCE_DIR}/Source/Platform/PlatformWin.cpp)
+    set(CHORDENGINE_PLATFORM_WIN ${CMAKE_CURRENT_SOURCE_DIR}/Source/Platform/PlatformWin.cpp
+                                 ${CMAKE_CURRENT_SOURCE_DIR}/Source/Platform/HttpWin.cpp)
     target_link_libraries(ChordEnginePlatform PUBLIC winhttp bcrypt)
 endif()
 

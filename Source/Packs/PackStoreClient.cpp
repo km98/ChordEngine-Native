@@ -139,7 +139,7 @@ PackStoreClient::DownloadResult makeResult(PackStoreClient::DownloadOutcome outc
 // ============================================================ transport
 HttpPackStoreTransport::HttpPackStoreTransport() = default;
 
-// The worker queue waits up to 3 s for a request in flight.
+// The worker queue stops a request in flight.
 HttpPackStoreTransport::~HttpPackStoreTransport() = default;
 
 void HttpPackStoreTransport::get(const std::string& url, std::size_t maxBytes, Callback callback)

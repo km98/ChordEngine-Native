@@ -74,6 +74,10 @@ public:
     // ---- token handling (the value never leaves this class) ----------
     void loadToken(const std::string& token, const std::string& user,
                    const CachedEntitlement& cached, std::int64_t verifiedAtMs);
+    // The same account, verified by another instance: its answer is taken
+    // over without asking the server again.
+    void adoptVerifiedAnswer(const std::string& user, const CachedEntitlement& cached,
+                             std::int64_t verifiedAtMs);
     const std::string& token() const noexcept { return token_; }
     const CachedEntitlement& cached() const noexcept { return snapshot_.cached; }
     std::int64_t verifiedAtMs() const noexcept { return snapshot_.verifiedAtMs; }
